@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="pt-BR" data-theme="light">
 <head>
@@ -274,19 +273,25 @@ body{padding-bottom:140px}
 .table .garcom-tag{font-size:9px;background:var(--input-bg);border:1px solid var(--border);padding:2px 8px;border-radius:99px;margin-top:4px;font-weight:800;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .item-novo-destaque {
-  border: 2px solid #38bdf8 !important;
+  border: 2px solid #0284c7 !important;
   background: rgba(56, 189, 248, 0.12) !important;
+}
+.card-remessa-nova {
+  border-left: 5px solid #0284c7 !important;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), var(--card)) !important;
 }
 .badge-novo-item {
   font-size: 9px;
-  background: #38bdf8;
+  background: #0284c7;
   color: #fff;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 6px;
   font-weight: 900;
   margin-left: 6px;
   display: inline-block;
   vertical-align: middle;
+  letter-spacing: 0.3px;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.35);
 }
 
 .card{background:var(--card);backdrop-filter:blur(20px);border:1px solid var(--border);border-radius:24px;box-shadow:0 8px 24px rgba(0,0,0,0.03);padding:18px;margin-bottom:14px}
@@ -857,13 +862,29 @@ let cancelamentos = [];
 
 localStorage.removeItem('bb_garcom_atual');
 let garcomSessao = "";
-let telaAtual = "mesas", mesaSelecionada = null, pedidoTemp = {}, clienteAtual = "", garcomTemp = "", categoriaAtual = "CHURRASCOS";
+let telaAtual = "mesas", mesaSelecionada = null;
+// Estrutura de pedidoTemp: { [cliente]: [ { idRemessa, nome, qtd, preco, statusCozinha, horario, timestampItem, isNovo } ] }
+let pedidoTemp = {};
+let clienteAtual = "Cliente 1", garcomTemp = "", categoriaAtual = "CHURRASCOS";
 let filtroMesaAtual = "todas";
 let termoBuscaProduto = "";
 let usuarioLogadoEmail = "";
 
 const br = v => (Number(v) || 0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
 const pad = n => String(n).padStart(2,"0");
+
+function gerarIdRemessa() {
+  return 'rem_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+}
+
+// Helper: Verifica se um item/remessa deve ser marcado como NOVO
+function isItemNovo(item) {
+  if (!item) return false;
+  const agora = Date.now();
+  const limite4Min = 240000; // 4 minutos de destaque visual
+  const recente = item.timestampItem && (agora - item.timestampItem < limite4Min);
+  return Boolean(item.isNovo && recente);
+}
 
 // ----------------- GESTÃO DE PERÍODO (DATA + HORA INICIAL E FINAL) & DIAS DA SEMANA -----------------
 const DIAS_SEMANA_PT = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
@@ -1537,8 +1558,12 @@ function mudarTela(t, num=null){
   telaAtual = t; if(num !== null) mesaSelecionada = Number(num); renderizar(); window.scrollTo(0,0);
 }
 
+// ----------------- GESTÃO DE PEDIDOS POR REMESSA (SEM FUNDIR ITENS ANTIGOS) -----------------
 function abrirMesa(num){
-  mesaSelecionada = Number(num); pedidoTemp = {}; clienteAtual = "Cliente 1"; termoBuscaProduto = "";
+  mesaSelecionada = Number(num);
+  pedidoTemp = {};
+  clienteAtual = "Cliente 1";
+  termoBuscaProduto = "";
   garcomTemp = "";
 
   if(comandas[num] && (comandas[num].novoPedidoAlerta || comandas[num].pediuContaAlerta)){
@@ -1554,10 +1579,19 @@ function abrirMesa(num){
       garcomTemp = comandas[num].garcom;
     }
     if(comandas[num].itens){
-      comandas[num].itens.forEach(it => {
+      comandas[num].itens.forEach((it, idx) => {
         let cli = it.cliente || "Cliente 1";
-        if(!pedidoTemp[cli]) pedidoTemp[cli] = {};
-        pedidoTemp[cli][it.nome] = (pedidoTemp[cli][it.nome] || 0) + it.qtd;
+        if(!pedidoTemp[cli]) pedidoTemp[cli] = [];
+        pedidoTemp[cli].push({
+          idRemessa: it.idRemessa || `rem_old_${idx}_${it.timestampItem || 0}`,
+          nome: it.nome,
+          qtd: Number(it.qtd) || 0,
+          preco: Number(it.preco) || 0,
+          statusCozinha: it.statusCozinha !== undefined ? it.statusCozinha : '',
+          horario: it.horario || '--:--',
+          timestampItem: it.timestampItem || comandas[num].criadoEm || Date.now(),
+          isNovo: Boolean(it.isNovo)
+        });
       });
     }
   }
@@ -1586,15 +1620,15 @@ function renomearClienteAtual(){
   novoNome = escapeHTML(novoNome.trim());
   if(novoNome === clienteAtual) return;
   
-  if(pedidoTemp[novoNome]){
+  if(pedidoTemp[novoNome] && pedidoTemp[novoNome].length > 0){
     showToast("Já existe uma pessoa com esse nome.", true);
     return;
   }
 
   const nomeAntigo = clienteAtual;
-  const itensCliente = pedidoTemp[nomeAntigo] || {};
+  const itensCliente = pedidoTemp[nomeAntigo] || [];
   delete pedidoTemp[nomeAntigo];
-  pedidoTemp[novoNome] = { ...itensCliente };
+  pedidoTemp[novoNome] = [...itensCliente];
 
   if(mesaSelecionada && comandas[mesaSelecionada]) {
     if(Array.isArray(comandas[mesaSelecionada].itens)) {
@@ -1634,19 +1668,47 @@ function alterarQtd(nome, delta){
     showToast(`O item "${nome}" está esgotado no momento.`, true);
     return;
   }
-  if(!pedidoTemp[clienteAtual]) pedidoTemp[clienteAtual] = {};
-  
-  let qtdAntiga = pedidoTemp[clienteAtual][nome] || 0;
-  let novaQtd = qtdAntiga + delta;
-  if(novaQtd < 0) novaQtd = 0;
-  pedidoTemp[clienteAtual][nome] = novaQtd;
+  if(!pedidoTemp[clienteAtual]) pedidoTemp[clienteAtual] = [];
+  let listaCli = pedidoTemp[clienteAtual];
+  const agora = Date.now();
+  const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+  const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
+  const catDoItem = pObj ? pObj.cat : "";
+  const precoItem = pObj ? Number(pObj.preco) : 0;
 
-  if(delta > 0) {
-    if(comandas[mesaSelecionada] && comandas[mesaSelecionada].itens) {
-      let itFound = comandas[mesaSelecionada].itens.find(x => x.cliente === clienteAtual && x.nome === nome);
-      if(itFound) {
-        itFound.timestampItem = Date.now();
-        itFound.horario = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+  if (delta > 0) {
+    // Só agrupa se houver uma remessa PENDENTE adicionada recentemente (nos últimos 45s)
+    // Caso contrário, cria uma NOVA remessa separada marcada como isNovo: true
+    let remessaRecente = [...listaCli].reverse().find(r =>
+      r.nome === nome &&
+      (r.statusCozinha === 'pendente' || r.statusCozinha === '') &&
+      (agora - (r.timestampItem || 0) < 45000)
+    );
+
+    if (remessaRecente) {
+      remessaRecente.qtd += delta;
+      remessaRecente.isNovo = true;
+    } else {
+      listaCli.push({
+        idRemessa: gerarIdRemessa(),
+        nome: nome,
+        qtd: delta,
+        preco: precoItem,
+        statusCozinha: categoriasComPreparo.includes(catDoItem) ? 'pendente' : '',
+        horario: horarioAtualStr,
+        timestampItem: agora,
+        isNovo: true
+      });
+    }
+  } else if (delta < 0) {
+    // Remove a partir da remessa mais recente daquele produto para o cliente atual
+    for (let i = listaCli.length - 1; i >= 0; i--) {
+      if (listaCli[i].nome === nome) {
+        listaCli[i].qtd += delta;
+        if (listaCli[i].qtd <= 0) {
+          listaCli.splice(i, 1);
+        }
+        break;
       }
     }
   }
@@ -1674,38 +1736,26 @@ function produtosFlat(){
   return a; 
 }
 
+// Mantém cada remessa como um registro independente na comanda (não agrupa antes do pagamento)
 function itensTempComClientes(){
   let arr = [];
-  const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
-  const comandaAntiga = comandas[mesaSelecionada] || {};
-
-  const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
-
   for(const cli in pedidoTemp){
-    for(const prod in pedidoTemp[cli]){
-      let qtd = pedidoTemp[cli][prod];
-      if(qtd > 0){
-        let pObj = produtosFlat().find(p => p.nome === prod);
-        let preco = pObj ? pObj.preco : 0;
-        let catDoItem = pObj ? pObj.cat : "";
-        
-        let horarioItem = horarioAtualStr;
-        let statusExistente = categoriasComPreparo.includes(catDoItem) ? 'pendente' : '';
-        let timestampItem = Date.now();
-
-        if(comandaAntiga && comandaAntiga.itens){
-          let itAnt = comandaAntiga.itens.find(x => x.cliente === cli && x.nome === prod);
-          if(itAnt){
-            if(itAnt.statusCozinha !== undefined) statusExistente = itAnt.statusCozinha;
-            if(itAnt.horario) horarioItem = itAnt.horario;
-            if(itAnt.preco) preco = Number(itAnt.preco);
-            if(itAnt.timestampItem) timestampItem = itAnt.timestampItem;
-          }
-        }
-
-        arr.push({ cliente: cli, nome: prod, qtd: qtd, preco: preco, statusCozinha: statusExistente, horario: horarioItem, timestampItem: timestampItem });
+    const listaCli = pedidoTemp[cli] || [];
+    listaCli.forEach(rem => {
+      if(rem.qtd > 0){
+        arr.push({
+          idRemessa: rem.idRemessa || gerarIdRemessa(),
+          cliente: cli,
+          nome: rem.nome,
+          qtd: Number(rem.qtd),
+          preco: Number(rem.preco) || 0,
+          statusCozinha: rem.statusCozinha !== undefined ? rem.statusCozinha : '',
+          horario: rem.horario || '--:--',
+          timestampItem: rem.timestampItem || Date.now(),
+          isNovo: Boolean(rem.isNovo)
+        });
       }
-    }
+    });
   }
   return arr;
 }
@@ -1734,7 +1784,7 @@ function filtrarProdutosInput(val){ termoBuscaProduto = val.toLowerCase().trim()
 
 function renderProdutos(){
  const el = document.getElementById("produtos"); if(!el) return;
- let cliMap = pedidoTemp[clienteAtual] || {};
+ let listaCli = pedidoTemp[clienteAtual] || [];
  
  let listaProd = [...(cardapio[categoriaAtual] || [])];
  
@@ -1751,7 +1801,7 @@ function renderProdutos(){
  }
 
  const agora = Date.now();
- const tempoDestaqueLimite = 180000;
+ const tempoDestaqueLimite = 240000;
 
  el.innerHTML = listaProd.map(itemBruto => {
    const nome = itemBruto[0];
@@ -1761,15 +1811,19 @@ function renderProdutos(){
    const indisponivel = itemBruto[4] === true;
    
    let timestampCriacao = itemBruto[5] || 0;
+   let temRemessaNovaNaMesa = false;
    if(comandas[mesaSelecionada] && comandas[mesaSelecionada].itens) {
-     let itMesa = comandas[mesaSelecionada].itens.find(x => x.nome === nome);
-     if(itMesa && itMesa.timestampItem) {
-       timestampCriacao = Math.max(timestampCriacao, itMesa.timestampItem);
-     }
+     comandas[mesaSelecionada].itens.forEach(x => {
+       if(x.nome === nome && isItemNovo(x)) {
+         temRemessaNovaNaMesa = true;
+         if(x.timestampItem) timestampCriacao = Math.max(timestampCriacao, x.timestampItem);
+       }
+     });
    }
    
-   const ehNovoDestaque = (timestampCriacao > 0 && (agora - timestampCriacao < tempoDestaqueLimite));
-   const q = cliMap[nome] || 0;
+   const ehNovoDestaque = temRemessaNovaNaMesa || (timestampCriacao > 0 && (agora - timestampCriacao < tempoDestaqueLimite));
+   // Soma as remessas deste produto apenas para o contador de "+" / "-" no cardápio
+   const q = listaCli.filter(r => r.nome === nome).reduce((acc, r) => acc + (Number(r.qtd) || 0), 0);
    
    let renderThumb = `<span style="font-size:26px">📦</span>`;
    if (icon) {
@@ -1824,15 +1878,26 @@ function formatarEsperaFila(timestamp, status) {
   return `<span class="fila-timer ${classe}">há ${diffMin} min</span>`;
 }
 
-// ----------------- MÓDULO DA COZINHA -----------------
-function atualizarStatusItemCozinha(mesaNum, clienteName, nomeItem, novoStatus){
+// ----------------- MÓDULO DA COZINHA / CHURRASCO / BEBIDAS -----------------
+function atualizarStatusItemCozinha(mesaNum, clienteName, nomeItem, novoStatus, idRemessa = ""){
   const comanda = comandas[mesaNum];
   if(!comanda || !comanda.itens) return;
 
-  const idx = comanda.itens.findIndex(it => it.cliente === clienteName && it.nome === nomeItem);
+  let idx = -1;
+  if (idRemessa) {
+    idx = comanda.itens.findIndex(it => it.idRemessa === idRemessa);
+  }
+  if (idx === -1) {
+    idx = comanda.itens.findIndex(it => (it.cliente || 'Cliente 1') === clienteName && it.nome === nomeItem && it.statusCozinha !== 'pronto');
+  }
+  if (idx === -1) {
+    idx = comanda.itens.findIndex(it => (it.cliente || 'Cliente 1') === clienteName && it.nome === nomeItem);
+  }
   if(idx === -1) return;
 
   comanda.itens[idx].statusCozinha = novoStatus;
+  // Quando o setor inicia o preparo ou conclui, o selo NOVO é limpo
+  comanda.itens[idx].isNovo = false;
 
   db.collection("comandas").doc(String(mesaNum)).update({
     itens: comanda.itens,
@@ -1864,7 +1929,7 @@ function renderCozinha(){
     let c = comandas[i];
     if(c){
       if(c.itens && c.itens.length > 0){
-        c.itens.forEach(it => {
+        c.itens.forEach((it, idx) => {
           let catDoItem = "";
           for(let cat in cardapio){
             if(cardapio[cat].some(p => p[0].toLowerCase() === it.nome.toLowerCase())){
@@ -1874,6 +1939,7 @@ function renderCozinha(){
           }
           if(categoriasCozinha.includes(catDoItem)){
             listaItensTimeline.push({
+              idRemessa: it.idRemessa || `idx_${i}_${idx}`,
               mesa: i,
               garcom: c.garcom || 'Sem Garçom',
               cliente: it.cliente || 'Cliente 1',
@@ -1882,7 +1948,8 @@ function renderCozinha(){
               preco: it.preco,
               status: it.statusCozinha || 'pendente',
               horario: it.horario || '--:--',
-              timestamp: it.timestampItem || c.criadoEm || 0
+              timestamp: it.timestampItem || c.criadoEm || 0,
+              novo: isItemNovo(it)
             });
           }
         });
@@ -1924,10 +1991,11 @@ function renderCozinha(){
     let badgeCronometro = formatarEsperaFila(item.timestamp, item.status);
     
     return `
-      <div class="card command" style="border-left: 4px solid var(--brand); margin-bottom:8px; padding:12px">
+      <div class="card command ${item.novo ? 'card-remessa-nova' : ''}" style="border-left: 4px solid ${item.novo ? '#0284c7' : 'var(--brand)'}; margin-bottom:8px; padding:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:4px">
           <div>
             <span class="tag">Mesa ${pad(item.mesa)}</span>
+            ${item.novo ? '<span class="badge-novo-item">✨ NOVO</span>' : ''}
             <small class="muted" style="margin-left:6px">Garçom: <b>${escapeHTML(item.garcom)}</b></small>
           </div>
           <div style="display:flex;align-items:center">
@@ -1943,8 +2011,8 @@ function renderCozinha(){
             <small style="color:${corStatus};font-weight:900">${labelStatus}</small>
           </div>
           <div style="display:flex;gap:4px">
-            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Preparar</button>` : ''}
-            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
+            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando', '${escapeHTML(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Preparar</button>` : ''}
+            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto', '${escapeHTML(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
           </div>
         </div>
       </div>
@@ -1988,10 +2056,11 @@ function renderChurrasco(){
     let c = comandas[i];
     if(c){
       if(c.itens && c.itens.length > 0){
-        c.itens.forEach(it => {
+        c.itens.forEach((it, idx) => {
           let ehChurrasco = (cardapio["CHURRASCOS"] || []).some(p => p[0].toLowerCase() === it.nome.toLowerCase());
           if(ehChurrasco){
             listaItensTimelineChurrasco.push({
+              idRemessa: it.idRemessa || `idx_${i}_${idx}`,
               mesa: i,
               garcom: c.garcom || 'Sem Garçom',
               cliente: it.cliente || 'Cliente 1',
@@ -2000,7 +2069,8 @@ function renderChurrasco(){
               preco: it.preco,
               status: it.statusCozinha || 'pendente',
               horario: it.horario || '--:--',
-              timestamp: it.timestampItem || c.criadoEm || 0
+              timestamp: it.timestampItem || c.criadoEm || 0,
+              novo: isItemNovo(it)
             });
           }
         });
@@ -2036,10 +2106,11 @@ function renderChurrasco(){
     let badgeCronometro = formatarEsperaFila(item.timestamp, item.status);
 
     return `
-      <div class="card command" style="border-left: 4px solid #d32f2f; margin-bottom:8px; padding:12px">
+      <div class="card command ${item.novo ? 'card-remessa-nova' : ''}" style="border-left: 4px solid ${item.novo ? '#0284c7' : '#d32f2f'}; margin-bottom:8px; padding:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:4px">
           <div>
             <span class="tag">Mesa ${pad(item.mesa)}</span>
+            ${item.novo ? '<span class="badge-novo-item">✨ NOVO</span>' : ''}
             <small class="muted" style="margin-left:6px">Garçom: <b>${escapeHTML(item.garcom)}</b></small>
           </div>
           <div style="display:flex;align-items:center">
@@ -2055,8 +2126,8 @@ function renderChurrasco(){
             <small style="color:${corStatus};font-weight:900">${labelStatus}</small>
           </div>
           <div style="display:flex;gap:4px">
-            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Assar</button>` : ''}
-            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
+            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando', '${escapeHTML(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Assar</button>` : ''}
+            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto', '${escapeHTML(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
           </div>
         </div>
       </div>
@@ -2101,7 +2172,7 @@ function renderBebidas(){
     let c = comandas[i];
     if(c){
       if(c.itens && c.itens.length > 0){
-        c.itens.forEach(it => {
+        c.itens.forEach((it, idx) => {
           let catDoItem = "";
           for(let cat in cardapio){
             if(cardapio[cat].some(p => p[0].toLowerCase() === it.nome.toLowerCase())){
@@ -2111,6 +2182,7 @@ function renderBebidas(){
           }
           if(categoriasBebidas.includes(catDoItem)){
             listaItensTimelineBebidas.push({
+              idRemessa: it.idRemessa || `idx_${i}_${idx}`,
               mesa: i,
               garcom: c.garcom || 'Sem Garçom',
               cliente: it.cliente || 'Cliente 1',
@@ -2119,7 +2191,8 @@ function renderBebidas(){
               preco: it.preco,
               status: it.statusCozinha || 'pendente',
               horario: it.horario || '--:--',
-              timestamp: it.timestampItem || c.criadoEm || 0
+              timestamp: it.timestampItem || c.criadoEm || 0,
+              novo: isItemNovo(it)
             });
           }
         });
@@ -2161,10 +2234,11 @@ function renderBebidas(){
     let badgeCronometro = formatarEsperaFila(item.timestamp, item.status);
     
     return `
-      <div class="card command" style="border-left: 4px solid #0284c7; margin-bottom:8px; padding:12px">
+      <div class="card command ${item.novo ? 'card-remessa-nova' : ''}" style="border-left: 4px solid #0284c7; margin-bottom:8px; padding:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:4px">
           <div>
             <span class="tag">Mesa ${pad(item.mesa)}</span>
+            ${item.novo ? '<span class="badge-novo-item">✨ NOVO</span>' : ''}
             <small class="muted" style="margin-left:6px">Garçom: <b>${escapeHTML(item.garcom)}</b></small>
           </div>
           <div style="display:flex;align-items:center">
@@ -2180,8 +2254,8 @@ function renderBebidas(){
             <small style="color:${corStatus};font-weight:900">${labelStatus}</small>
           </div>
           <div style="display:flex;gap:4px">
-            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Separar</button>` : ''}
-            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
+            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando', '${escapeHTML(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Separar</button>` : ''}
+            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto', '${escapeHTML(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
           </div>
         </div>
       </div>
@@ -2245,6 +2319,9 @@ function anotarPedidoPorVoz() {
 function processarTextoVoz(texto) {
   let todosProdutos = produtosFlat();
   let adicionados = 0;
+  const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
+  const agora = Date.now();
+  const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
   
   const numerosTexto = { "um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10 };
 
@@ -2267,8 +2344,17 @@ function processarTextoVoz(texto) {
         }
       }
 
-      if(!pedidoTemp[clienteAtual]) pedidoTemp[clienteAtual] = {};
-      pedidoTemp[clienteAtual][p.nome] = (pedidoTemp[clienteAtual][p.nome] || 0) + qtd;
+      if(!pedidoTemp[clienteAtual]) pedidoTemp[clienteAtual] = [];
+      pedidoTemp[clienteAtual].push({
+        idRemessa: gerarIdRemessa(),
+        nome: p.nome,
+        qtd: qtd,
+        preco: Number(p.preco) || 0,
+        statusCozinha: categoriasComPreparo.includes(p.cat) ? 'pendente' : '',
+        horario: horarioAtualStr,
+        timestampItem: agora,
+        isNovo: true
+      });
       adicionados++;
     }
   });
@@ -2287,7 +2373,7 @@ function adicionarNovoClientePrompt(){
   let nomeCli = prompt("Digite o nome ou apelido da nova pessoa (ex: João, Maria):");
   if(!nomeCli || !nomeCli.trim()) return;
   nomeCli = escapeHTML(nomeCli.trim());
-  if(!pedidoTemp[nomeCli]) pedidoTemp[nomeCli] = {};
+  if(!pedidoTemp[nomeCli]) pedidoTemp[nomeCli] = [];
   clienteAtual = nomeCli;
   renderAtendimento();
   showToast(`Nova pessoa "${nomeCli}" adicionada!`);
@@ -2365,19 +2451,24 @@ function abrirCarrinho(){
  let htmlCarrinho = "";
  for(const cli in itensPorPessoa){
    htmlCarrinho += `<div style="font-weight:900;font-size:13px;color:var(--brand);margin-top:10px;margin-bottom:4px">👤 ${escapeHTML(cli)}</div>`;
-   htmlCarrinho += itensPorPessoa[cli].map(i => `
+   htmlCarrinho += itensPorPessoa[cli].map(i => {
+     const ehNovo = isItemNovo(i);
+     return `
      <div class="line" style="align-items:center">
-       <div><b>${escapeHTML(i.nome)}</b><br><small>${br(i.preco)} cada</small></div>
+       <div>
+         <b>${escapeHTML(i.nome)}</b> ${ehNovo ? '<span class="badge-novo-item">✨ NOVO</span>' : ''}<br>
+         <small>${br(i.preco)} cada • 🕒 ${i.horario}</small>
+       </div>
        <div style="display:flex;align-items:center;gap:8px">
          <div class="qty-control-inline">
-           <button onclick="alterarQtdCarrinhoModal('${escapeHTML(i.cliente)}', '${escapeHTML(i.nome)}', -1)">−</button>
+           <button onclick="alterarQtdCarrinhoModal('${escapeHTML(i.cliente)}', '${escapeHTML(i.idRemessa)}', '${escapeHTML(i.nome)}', -1)">−</button>
            <span>${i.qtd}</span>
-           <button style="background:var(--brand);color:#fff" onclick="alterarQtdCarrinhoModal('${escapeHTML(i.cliente)}', '${escapeHTML(i.nome)}', 1)">+</button>
+           <button style="background:var(--brand);color:#fff" onclick="alterarQtdCarrinhoModal('${escapeHTML(i.cliente)}', '${escapeHTML(i.idRemessa)}', '${escapeHTML(i.nome)}', 1)">+</button>
          </div>
          <strong style="min-width:65px;text-align:right">${br(i.qtd*i.preco)}</strong>
        </div>
      </div>
-   `).join("");
+   `}).join("");
  }
 
  document.getElementById("modalBody").innerHTML = `
@@ -2388,10 +2479,19 @@ function abrirCarrinho(){
  document.getElementById("modal").classList.add("show");
 }
 
-function alterarQtdCarrinhoModal(cli, nomeProd, delta){
-  if(!pedidoTemp[cli]) pedidoTemp[cli] = {};
-  pedidoTemp[cli][nomeProd] = (pedidoTemp[cli][nomeProd] || 0) + delta;
-  if(pedidoTemp[cli][nomeProd] < 0) pedidoTemp[cli][nomeProd] = 0;
+function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
+  if(!pedidoTemp[cli]) pedidoTemp[cli] = [];
+  let listaCli = pedidoTemp[cli];
+  let idx = listaCli.findIndex(r => r.idRemessa === idRemessa);
+  if (idx === -1) {
+    idx = listaCli.findIndex(r => r.nome === nomeProd);
+  }
+  if (idx !== -1) {
+    listaCli[idx].qtd += delta;
+    if (listaCli[idx].qtd <= 0) {
+      listaCli.splice(idx, 1);
+    }
+  }
   salvarRascunhoAutomatico();
   abrirCarrinho();
 }
@@ -2532,16 +2632,37 @@ function executarUniaoMesas(numOrigem){
   });
 }
 
+// Helper: Agrupa remessas iguais (mesmo cliente + mesmo produto) SOMENTE na hora de pagar / fechar a conta
+function agruparItensParaPagamento(listaItens, agruparPorCliente = true) {
+  const mapa = {};
+  (listaItens || []).forEach(it => {
+    const cli = it.cliente || 'Cliente 1';
+    const chave = agruparPorCliente ? `${cli}___${it.nome}` : it.nome;
+    if (!mapa[chave]) {
+      mapa[chave] = {
+        cliente: cli,
+        nome: it.nome,
+        qtd: 0,
+        preco: Number(it.preco) || 0
+      };
+    }
+    mapa[chave].qtd += Number(it.qtd) || 0;
+  });
+  return Object.values(mapa);
+}
+
 function enviarContaWhatsApp(num) {
   const c = comandas[num];
   if (!c) return;
+
+  const itensAgrupados = agruparItensParaPagamento(c.itens || [], false);
 
   let texto = `*🔥 B.B CHURRASCO — RESUMO DA CONTA*\n`;
   texto += `*Mesa:* ${pad(num)}\n`;
   texto += `*Garçom:* ${c.garcom || 'Atendimento'}\n`;
   texto += `---------------------------------\n`;
 
-  (c.itens || []).forEach(i => {
+  itensAgrupados.forEach(i => {
     texto += `${i.qtd}x ${i.nome} - ${br(i.qtd * i.preco)}\n`;
   });
 
@@ -2560,6 +2681,9 @@ function dividirContaModal(num){
 
  const totalJaPago = (c.itensPagos || []).reduce((acc, it) => acc + (Number(it.qtd) || 0) * (Number(it.preco) || 0), 0);
  const saldoRestante = Math.max(0, Number(c.total) || 0);
+
+ // Agrupa itens iguais do mesmo cliente APENAS nesta tela de pagamento para facilitar a conferência
+ const itensAgrupadosPagamento = agruparItensParaPagamento(c.itens || [], true);
  
  document.getElementById("modalBody").innerHTML = `
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
@@ -2583,13 +2707,13 @@ function dividirContaModal(num){
   </div>
 
   <div class="card" style="padding:14px;margin-bottom:12px">
-    <div style="font-weight:900;margin-bottom:6px;font-size:13px">🎯 Baixar / Pagar Itens Específicos:</div>
+    <div style="font-weight:900;margin-bottom:6px;font-size:13px">🎯 Baixar / Pagar Itens Agrupados:</div>
     <div style="max-height:180px;overflow:auto;display:flex;flex-direction:column;gap:6px">
-      ${(c.itens || []).map((i, idx) => `
+      ${itensAgrupadosPagamento.map((i, idx) => `
         <div style="display:flex;align-items:center;justify-content:space-between;background:var(--input-bg);padding:8px 10px;border-radius:14px;border:1px solid var(--border)">
           <div style="flex:1;padding-right:6px">
             <div style="font-weight:900;font-size:12px"><span style="color:var(--brand)">[${escapeHTML(i.cliente ?? 'Cliente 1')}]</span> ${escapeHTML(i.nome)}</div>
-            <div style="font-size:10px;color:var(--muted)">Na mesa: <b>${i.qtd}x</b> (${br(i.preco)} un)</div>
+            <div style="font-size:10px;color:var(--muted)">Total na mesa: <b>${i.qtd}x</b> (${br(i.preco)} un • Sub: <b>${br(i.qtd * i.preco)}</b>)</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
             <button onclick="mudarQtdPagamento(${idx}, -1,${i.qtd})" style="width:30px;height:30px;border:0;border-radius:8px;background:var(--card);color:var(--ink);font-weight:900;font-size:16px;cursor:pointer">−</button>
@@ -2616,22 +2740,26 @@ function abrirJanelaConsumoCliente(num){
   const c = comandas[num]; if(!c) return;
   const totalJaPago = (c.itensPagos || []).reduce((acc, it) => acc + (Number(it.qtd) || 0) * (Number(it.preco) || 0), 0);
   const saldoRestante = Math.max(0, Number(c.total) || 0);
+
+  // Agrupa os itens também no resumo de consumo para facilitar a visualização na hora de pagar
+  const pendentesAgrupados = agruparItensParaPagamento(c.itens || [], true);
+  const pagosAgrupados = agruparItensParaPagamento(c.itensPagos || [], true);
   
-  let itensPendentesHTML = (c.itens || []).length ? (c.itens || []).map(i => `
+  let itensPendentesHTML = pendentesAgrupados.length ? pendentesAgrupados.map(i => `
     <div style="display:flex;justify-content:space-between;font-size:12px;padding:6px 0;border-bottom:1px solid var(--border)">
       <span><b>[${escapeHTML(i.cliente || 'Cliente 1')}]</b> ${i.qtd}x ${escapeHTML(i.nome)}</span>
       <b>${br(i.qtd * i.preco)}</b>
     </div>
   `).join('') : '<div style="font-size:11px;color:var(--muted);text-align:center;padding:10px">Nenhum consumo pendente.</div>';
 
-  let itensPagosAnterioresHTML = (c.itensPagos || []).length ? (c.itensPagos || []).map(i => `
+  let itensPagosAnterioresHTML = pagosAgrupados.length ? pagosAgrupados.map(i => `
     <div style="display:flex;justify-content:space-between;font-size:11px;padding:4px 0;color:#10b981">
       <span>✅ <b>[${escapeHTML(i.cliente || 'Cliente 1')}]</b> ${i.qtd}x ${escapeHTML(i.nome)} (Pago)</span>
       <span>${br(i.qtd * i.preco)}</span>
     </div>
   `).join('') : '';
 
-  document.getElementById("modalTitle").textContent = `🧾 Consumo — Mesa ${pad(num)}`;
+  document.getElementById("modalTitle").textContent = `🧾 Consumo Agrupado — Mesa ${pad(num)}`;
   document.getElementById("modalBody").innerHTML = `
     <div style="background:var(--input-bg);padding:14px;border-radius:18px;margin-bottom:14px;border:1px solid var(--border)">
       <div style="max-height:220px;overflow:auto">${itensPendentesHTML}</div>
@@ -2693,7 +2821,7 @@ function abrirConfirmacaoPagamento(num, tipo) {
         let cli = span.dataset.cliente;
         let preco = parseFloat(span.dataset.preco);
         valorPendenteTemp += qtdPagar * preco;
-        let chave = cli + "_" + nome;
+        let chave = cli + "___" + nome;
         baixasPendentesTemp[chave] = (baixasPendentesTemp[chave] || 0) + qtdPagar;
       }
     });
@@ -2832,19 +2960,43 @@ function executarPagamentoConfirmado(num, tipo) {
     let itensPagosAcumulados = c.itensPagos ? [...c.itensPagos] : [];
     let baixas = { ...baixasPendentesTemp };
 
+    // Abate das remessas em ordem cronológica (das mais antigas para as mais novas)
     (c.itens || []).forEach(it => {
       let cli = it.cliente || "Cliente 1";
-      let chave = cli + "_" + it.nome;
-      let qtdBaixada = baixas[chave] || 0;
-      if (qtdBaixada > 0) {
-        baixas[chave] -= qtdBaixada;
-        itensPagosParaHistorico.push({ cliente: cli, nome: it.nome, qtd: qtdBaixada, preco: it.preco, horario: it.horario, timestampItem: it.timestampItem });
+      let chave = cli + "___" + it.nome;
+      let qtdDisp = Number(it.qtd) || 0;
+      let qtdBaixarTotal = baixas[chave] || 0;
+      let qtdBaixadaAqui = Math.min(qtdDisp, qtdBaixarTotal);
+
+      if (qtdBaixadaAqui > 0) {
+        baixas[chave] -= qtdBaixadaAqui;
+        itensPagosParaHistorico.push({
+          cliente: cli,
+          nome: it.nome,
+          qtd: qtdBaixadaAqui,
+          preco: it.preco,
+          horario: it.horario,
+          timestampItem: it.timestampItem
+        });
         let jaExiste = itensPagosAcumulados.find(ip => ip.cliente === cli && ip.nome === it.nome);
-        if (jaExiste) { jaExiste.qtd += qtdBaixada; }
-        else { itensPagosAcumulados.push({ cliente: cli, nome: it.nome, qtd: qtdBaixada, preco: it.preco, horario: it.horario, timestampItem: it.timestampItem }); }
+        if (jaExiste) { jaExiste.qtd += qtdBaixadaAqui; }
+        else { itensPagosAcumulados.push({ cliente: cli, nome: it.nome, qtd: qtdBaixadaAqui, preco: it.preco, horario: it.horario, timestampItem: it.timestampItem }); }
       }
-      let qtdRestante = it.qtd - qtdBaixada;
-      if (qtdRestante > 0) novosItens.push({ cliente: cli, nome: it.nome, qtd: qtdRestante, preco: it.preco, statusCozinha: it.statusCozinha || '', horario: it.horario, timestampItem: it.timestampItem });
+
+      let qtdRestante = qtdDisp - qtdBaixadaAqui;
+      if (qtdRestante > 0) {
+        novosItens.push({
+          idRemessa: it.idRemessa || gerarIdRemessa(),
+          cliente: cli,
+          nome: it.nome,
+          qtd: qtdRestante,
+          preco: it.preco,
+          statusCozinha: it.statusCozinha || '',
+          horario: it.horario,
+          timestampItem: it.timestampItem,
+          isNovo: Boolean(it.isNovo)
+        });
+      }
     });
 
     const vendaParcial = { 
@@ -3079,7 +3231,7 @@ function abrirDetalhesVendaHistorico(index) {
   const dataExata = venda.data || "";
   const horarioExato = venda.horario || "--:--";
   const formaPag = escapeHTML(venda.pagamento || "Pix");
-  const itens = venda.itens || [];
+  const itens = agruparItensParaPagamento(venda.itens || [], true);
 
   let itensHTML = itens.length ? itens.map(i => `
     <div class="line" style="align-items:center">
@@ -3087,7 +3239,7 @@ function abrirDetalhesVendaHistorico(index) {
         <div style="font-weight:900;font-size:13px">
           <span style="color:var(--brand)">[${escapeHTML(i.cliente || 'Cliente 1')}]</span> ${i.qtd}x ${escapeHTML(i.nome)}
         </div>
-        <small>${br(i.preco)} cada ${i.horario ? `• Pedido às ${i.horario}` : ''}</small>
+        <small>${br(i.preco)} cada</small>
       </div>
       <strong style="font-size:14px">${br(i.qtd * Number(i.preco || 0))}</strong>
     </div>
@@ -3457,6 +3609,7 @@ function renderComandas(){
         produtosListaHTML = `
           <div class="comanda-produtos-box">
             ${c.itens.map(it => {
+              let ehNovo = isItemNovo(it);
               let statusCoz = it.statusCozinha || '';
               let badgeHtml = '';
               if (statusCoz === 'pronto') {
@@ -3468,9 +3621,9 @@ function renderComandas(){
               }
               let horaItem = it.horario ? ` às ${it.horario}` : '';
               return `
-                <div style="font-size:12px;display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
+                <div style="font-size:12px;display:flex;justify-content:space-between;align-items:center;padding:6px 8px;margin-bottom:4px;border-radius:10px;border-bottom:1px solid var(--border);${ehNovo ? 'background:rgba(56,189,248,0.12);border-left:3px solid #0284c7;' : ''}">
                   <div>
-                    <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${it.qtd}x ${escapeHTML(it.nome)}</span><br>
+                    <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${it.qtd}x ${escapeHTML(it.nome)} ${ehNovo ? '<span class="badge-novo-item">✨ NOVO</span>' : ''}</span><br>
                     <small style="color:var(--muted)">🕒 Pedido${horaItem}</small>${badgeHtml}
                   </div>
                   <b style="color:var(--ink)">${br(it.qtd * it.preco)}</b>
@@ -3490,7 +3643,7 @@ function renderComandas(){
             </div>
             ${c.itensPagos.map(it => `
               <div style="font-size:11px;display:flex;justify-content:space-between;padding:2px 0;color:var(--muted)">
-                <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${it.qtd}x ${escapeHTML(it.nome)}</span>
+                <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${i.qtd}x ${escapeHTML(it.nome)}</span>
                 <span>${br(it.qtd * it.preco)}</span>
               </div>
             `).join('')}
