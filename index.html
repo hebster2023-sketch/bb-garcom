@@ -125,6 +125,27 @@ body{padding-bottom:140px}
 .theme-btn:active, .sound-btn:active, .admin-btn:active, .push-btn:active, .logout-btn:active{transform:scale(.85)}
 .sound-btn.active, .push-btn.active{background:rgba(16, 185, 129, 0.35);border:1px solid #10b981;color:#fff}
 
+/* Aviso Discreto de Edição Simultânea (Conflito de Garçons) */
+.aviso-conflito-garcom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 800;
+  animation: fadeInOut .25s ease;
+}
+[data-theme="dark"] .aviso-conflito-garcom {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+
 /* Toast Flutuante */
 #toast-container{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9999;display:flex;flex-direction:column;gap:8px;width:min(90%, 400px);pointer-events:none}
 .toast{
@@ -697,6 +718,14 @@ body{padding-bottom:140px}
 // TOTAL DE MESAS DO SISTEMA
 const TOTAL_MESAS = 45;
 
+// TEMPO DO SELO "NOVO" (2 MINUTOS E 30 SEGUNDOS = 150.000 ms)
+const TEMPO_SELO_NOVO_MS = 150000;
+
+// IDENTIFICADOR ÚNICO DESTA SESSÃO/CELULAR PARA CONTROLE DE EDIÇÃO SIMULTÂNEA
+const SESSAO_GARCOM_UID = 'dev_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36);
+let mesaVisualizandoAtual = null;
+let intervalPresencaMesa = null;
+
 // Função utilitária para Sanitização/Escape contra ataques XSS
 function escapeHTML(str) {
   if (typeof str !== 'string') return str;
@@ -757,6 +786,105 @@ db.enablePersistence({synchronizeTabs: true}).catch((err) => {
     console.warn("O navegador não suporta persistência offline completa.");
   }
 });
+
+// ----------------- CONTROLE DE PRESENÇA SIMULTÂNEA NA MESA -----------------
+function obterNomeExibicaoPresenca() {
+  if (garcomTemp && garcomTemp.trim()) return garcomTemp.trim();
+  if (garcomSessao && garcomSessao.trim()) return garcomSessao.trim();
+  if (usuarioLogadoEmail) {
+    const prefixo = usuarioLogadoEmail.split('@')[0];
+    if (prefixo && prefixo.toLowerCase() !== 'garcom') {
+      return prefixo.charAt(0).toUpperCase() + prefixo.slice(1);
+    }
+  }
+  return "Outro garçom";
+}
+
+function registrarPresencaNaMesa(numMesa) {
+  if (modoCliente || !numMesa) return;
+  const numStr = String(numMesa);
+
+  if (mesaVisualizandoAtual && mesaVisualizandoAtual !== numStr) {
+    limparPresencaNaMesa(mesaVisualizandoAtual);
+  }
+  mesaVisualizandoAtual = numStr;
+
+  const atualizarHeartbeat = () => {
+    if (!mesaVisualizandoAtual || telaAtual !== 'atendimento' || String(mesaSelecionada) !== mesaVisualizandoAtual) return;
+    db.collection("comandas").doc(mesaVisualizandoAtual).set({
+      visualizandoPor: {
+        [SESSAO_GARCOM_UID]: {
+          nome: obterNomeExibicaoPresenca(),
+          ts: Date.now()
+        }
+      }
+    }, { merge: true }).catch(() => {});
+  };
+
+  atualizarHeartbeat();
+  if (intervalPresencaMesa) clearInterval(intervalPresencaMesa);
+  intervalPresencaMesa = setInterval(atualizarHeartbeat, 15000);
+}
+
+function limparPresencaNaMesa(numMesa = mesaVisualizandoAtual) {
+  if (intervalPresencaMesa) {
+    clearInterval(intervalPresencaMesa);
+    intervalPresencaMesa = null;
+  }
+  if (!numMesa) return;
+  const numStr = String(numMesa);
+  if (mesaVisualizandoAtual === numStr) {
+    mesaVisualizandoAtual = null;
+  }
+  db.collection("comandas").doc(numStr).set({
+    visualizandoPor: {
+      [SESSAO_GARCOM_UID]: firebase.firestore.FieldValue.delete()
+    }
+  }, { merge: true }).catch(() => {});
+}
+
+window.addEventListener('beforeunload', () => {
+  if (mesaVisualizandoAtual) {
+    limparPresencaNaMesa(mesaVisualizandoAtual);
+  }
+});
+
+function obterOutrosGarconsVendoMesa(numMesa) {
+  const c = comandas[numMesa];
+  if (!c || !c.visualizandoPor || typeof c.visualizandoPor !== 'object') return [];
+  const agora = Date.now();
+  const nomes = [];
+  for (const uid in c.visualizandoPor) {
+    if (uid === SESSAO_GARCOM_UID) continue;
+    const info = c.visualizandoPor[uid];
+    // Considera ativo quem teve atividade nos últimos 45 segundos
+    if (info && info.ts && (agora - info.ts < 45000)) {
+      nomes.push(info.nome || "Outro garçom");
+    }
+  }
+  return nomes;
+}
+
+function gerarTextoAvisoConflito(nomes) {
+  if (!nomes || !nomes.length) return "";
+  if (nomes.length === 1) {
+    return `${escapeHTML(nomes[0])} também está vendo esta mesa`;
+  }
+  return `${nomes.map(n => escapeHTML(n)).join(" e ")} também estão vendo esta mesa`;
+}
+
+function atualizarBannerConflitoNaTela() {
+  const banner = document.getElementById('bannerConflitoMesa');
+  if (!banner || telaAtual !== 'atendimento' || !mesaSelecionada) return;
+  const outros = obterOutrosGarconsVendoMesa(mesaSelecionada);
+  if (outros.length > 0) {
+    banner.style.display = 'flex';
+    banner.innerHTML = `<span>👁️</span> <span>${gerarTextoAvisoConflito(outros)}</span>`;
+  } else {
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+  }
+}
 
 // ----------------- MODO CONTINGÊNCIA / STATUS DE CONEXÃO E FILA LOCAL -----------------
 let temPendenciasLocais = false;
@@ -877,12 +1005,11 @@ function gerarIdRemessa() {
   return 'rem_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
 }
 
-// Helper: Verifica se um item/remessa deve ser marcado como NOVO
+// Helper: Verifica se um item/remessa deve ser marcado como NOVO (2 minutos e 30 segundos)
 function isItemNovo(item) {
   if (!item) return false;
   const agora = Date.now();
-  const limite4Min = 240000; // 4 minutos de destaque visual
-  const recente = item.timestampItem && (agora - item.timestampItem < limite4Min);
+  const recente = item.timestampItem && (agora - item.timestampItem < TEMPO_SELO_NOVO_MS);
   return Boolean(item.isNovo && recente);
 }
 
@@ -1451,7 +1578,11 @@ function iniciarOuvintesFirebase() {
     verificarNovosPedidos(novasComandas);
     comandas = novasComandas;
 
-    if(["mesas", "comandas", "cozinha", "churrasco", "bebidas"].includes(telaAtual)) renderizar();
+    if (telaAtual === "atendimento") {
+      atualizarBannerConflitoNaTela();
+    } else if(["mesas", "comandas", "cozinha", "churrasco", "bebidas"].includes(telaAtual)) {
+      renderizar();
+    }
   }, err => console.error("Erro offline/snapshot:", err));
 
   db.collection("historico").onSnapshot(snapshot => {
@@ -1521,6 +1652,9 @@ function handleLogin(e){
 
 function sairDoSistema() {
   if (!confirm("Deseja sair da conta atual e voltar para a tela de login?")) return;
+  if (mesaVisualizandoAtual) {
+    limparPresencaNaMesa(mesaVisualizandoAtual);
+  }
   firebase.auth().signOut().then(() => {
     usuarioLogadoEmail = "";
     sessionStorage.clear();
@@ -1555,6 +1689,9 @@ function concluirLogin(email){
 
 function mudarTela(t, num=null){
   if(t === 'relatorios' && usuarioLogadoEmail && !usuarioLogadoEmail.toLowerCase().includes('admin')) return;
+  if (t !== 'atendimento' && mesaVisualizandoAtual) {
+    limparPresencaNaMesa(mesaVisualizandoAtual);
+  }
   telaAtual = t; if(num !== null) mesaSelecionada = Number(num); renderizar(); window.scrollTo(0,0);
 }
 
@@ -1597,6 +1734,7 @@ function abrirMesa(num){
   }
 
   mudarTela("atendimento", num);
+  registrarPresencaNaMesa(num);
 }
 
 function atualizarGarcom(v){ 
@@ -1658,6 +1796,15 @@ function salvarRascunhoAutomatico(){
     atualizadoEm: Date.now(),
     origemPedido: modoCliente ? 'cliente' : 'garcom'
   };
+
+  if (!modoCliente) {
+    dadosMesa.visualizandoPor = {
+      [SESSAO_GARCOM_UID]: {
+        nome: obterNomeExibicaoPresenca(),
+        ts: Date.now()
+      }
+    };
+  }
 
   db.collection("comandas").doc(String(mesaSelecionada)).set(dadosMesa, { merge: true }).catch(err => console.error(err));
 }
@@ -1801,7 +1948,7 @@ function renderProdutos(){
  }
 
  const agora = Date.now();
- const tempoDestaqueLimite = 240000;
+ const tempoDestaqueLimite = TEMPO_SELO_NOVO_MS;
 
  el.innerHTML = listaProd.map(itemBruto => {
    const nome = itemBruto[0];
@@ -2400,6 +2547,12 @@ function salvarComanda(numeroMesa) {
       novoPedidoAlerta: modoCliente ? true : false,
       origemPedido: modoCliente ? 'cliente' : 'garcom'
     };
+
+    if (!modoCliente) {
+      dadosMesa.visualizandoPor = {
+        [SESSAO_GARCOM_UID]: firebase.firestore.FieldValue.delete()
+      };
+    }
 
     db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true })
       .then(() => {
@@ -3643,7 +3796,7 @@ function renderComandas(){
             </div>
             ${c.itensPagos.map(it => `
               <div style="font-size:11px;display:flex;justify-content:space-between;padding:2px 0;color:var(--muted)">
-                <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${i.qtd}x ${escapeHTML(it.nome)}</span>
+                <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${it.qtd}x ${escapeHTML(it.nome)}</span>
                 <span>${br(it.qtd * it.preco)}</span>
               </div>
             `).join('')}
@@ -3703,7 +3856,14 @@ function renderAtendimento(){
     <button onclick="mudarClienteAtual('${escapeHTML(cli)}')" style="padding:6px 14px;border-radius:99px;border:1px solid ${cli === clienteAtual ? 'var(--brand)' : 'var(--border)'};background:${cli === clienteAtual ? 'var(--brand)' : 'var(--input-bg)'};color:${cli === clienteAtual ? '#fff' : 'var(--ink)'};font-weight:900;font-size:12px;cursor:pointer;white-space:nowrap">${escapeHTML(cli)}</button>
   `).join('');
 
+  const outrosVendo = (!modoCliente && mesaSelecionada) ? obterOutrosGarconsVendoMesa(mesaSelecionada) : [];
+  const mostrarBannerConflito = outrosVendo.length > 0;
+
   document.getElementById("conteudo").innerHTML = `
+    <div id="bannerConflitoMesa" class="aviso-conflito-garcom" style="display:${mostrarBannerConflito ? 'flex' : 'none'}">
+      ${mostrarBannerConflito ? `<span>👁️</span> <span>${gerarTextoAvisoConflito(outrosVendo)}</span>` : ''}
+    </div>
+
     <div class="topbar" style="margin-bottom:14px">
       ${modoCliente ? '' : `<button class="back" onclick="mudarTela('mesas')">←</button>`}
       <div class="mesa-head">
