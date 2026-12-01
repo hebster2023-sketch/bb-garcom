@@ -516,8 +516,9 @@ body{padding-bottom:140px}
   border: 1px solid rgba(255,255,255,0.15);
   transition: transform .4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity .3s ease;
   opacity: 0;
+  pointer-events: none;
 }
-.cartbar.show-cart{transform:translateX(-50%) translateY(0);opacity:1}
+.cartbar.show-cart{transform:translateX(-50%) translateY(0);opacity:1;pointer-events:auto}
 .cartbar button{border:0;background:#fff;color:#1f2937;border-radius:14px;padding:9px 16px;font-weight:900;cursor:pointer;font-size:13px;transition:transform .2s}
 .cartbar button:active{transform:scale(0.92)}
 
@@ -1555,6 +1556,28 @@ function removerItemAdmin(cat, idx){
   }
 }
 
+function sincronizarPedidoTempComComanda(numMesa) {
+  const c = comandas[numMesa];
+  const novoPedidoTemp = {};
+  if (c && Array.isArray(c.itens)) {
+    c.itens.forEach((it, idx) => {
+      const cli = it.cliente || "Cliente 1";
+      if (!novoPedidoTemp[cli]) novoPedidoTemp[cli] = [];
+      novoPedidoTemp[cli].push({
+        idRemessa: it.idRemessa || `rem_old_${idx}_${it.timestampItem || 0}`,
+        nome: it.nome,
+        qtd: Number(it.qtd) || 0,
+        preco: Number(it.preco) || 0,
+        statusCozinha: it.statusCozinha !== undefined ? it.statusCozinha : '',
+        horario: it.horario || '--:--',
+        timestampItem: it.timestampItem || c.criadoEm || Date.now(),
+        isNovo: Boolean(it.isNovo)
+      });
+    });
+  }
+  pedidoTemp = novoPedidoTemp;
+}
+
 function iniciarOuvintesFirebase() {
   if (ouvintesFirebaseIniciados) return;
   ouvintesFirebaseIniciados = true;
@@ -1572,7 +1595,12 @@ function iniciarOuvintesFirebase() {
         db.collection("comandas").doc(id).delete().catch(()=>{});
         return;
       }
-      novasComandas[id] = doc.data(); 
+      const dados = doc.data();
+      // Garante que o total sempre corresponda à soma real dos itens pendentes
+      if (Array.isArray(dados.itens)) {
+        dados.total = dados.itens.reduce((acc, it) => acc + (Number(it.qtd) || 0) * (Number(it.preco) || 0), 0);
+      }
+      novasComandas[id] = dados; 
     });
     
     verificarNovosPedidos(novasComandas);
@@ -1580,6 +1608,11 @@ function iniciarOuvintesFirebase() {
 
     if (telaAtual === "atendimento") {
       atualizarBannerConflitoNaTela();
+      if (!snapshot.metadata.hasPendingWrites && mesaSelecionada) {
+        sincronizarPedidoTempComComanda(mesaSelecionada);
+        renderProdutos();
+        atualizarBar();
+      }
     } else if(["mesas", "comandas", "cozinha", "churrasco", "bebidas"].includes(telaAtual)) {
       renderizar();
     }
@@ -1689,10 +1722,18 @@ function concluirLogin(email){
 
 function mudarTela(t, num=null){
   if(t === 'relatorios' && usuarioLogadoEmail && !usuarioLogadoEmail.toLowerCase().includes('admin')) return;
-  if (t !== 'atendimento' && mesaVisualizandoAtual) {
-    limparPresencaNaMesa(mesaVisualizandoAtual);
+  if (t !== 'atendimento') {
+    if (mesaVisualizandoAtual) {
+      limparPresencaNaMesa(mesaVisualizandoAtual);
+    }
+    pedidoTemp = {};
+    mesaSelecionada = null;
   }
-  telaAtual = t; if(num !== null) mesaSelecionada = Number(num); renderizar(); window.scrollTo(0,0);
+  telaAtual = t; 
+  if(num !== null) mesaSelecionada = Number(num); 
+  renderizar(); 
+  atualizarBar();
+  window.scrollTo(0,0);
 }
 
 // ----------------- GESTÃO DE PEDIDOS POR REMESSA (SEM FUNDIR ITENS ANTIGOS) -----------------
@@ -1715,22 +1756,7 @@ function abrirMesa(num){
     if(comandas[num].garcom) {
       garcomTemp = comandas[num].garcom;
     }
-    if(comandas[num].itens){
-      comandas[num].itens.forEach((it, idx) => {
-        let cli = it.cliente || "Cliente 1";
-        if(!pedidoTemp[cli]) pedidoTemp[cli] = [];
-        pedidoTemp[cli].push({
-          idRemessa: it.idRemessa || `rem_old_${idx}_${it.timestampItem || 0}`,
-          nome: it.nome,
-          qtd: Number(it.qtd) || 0,
-          preco: Number(it.preco) || 0,
-          statusCozinha: it.statusCozinha !== undefined ? it.statusCozinha : '',
-          horario: it.horario || '--:--',
-          timestampItem: it.timestampItem || comandas[num].criadoEm || Date.now(),
-          isNovo: Boolean(it.isNovo)
-        });
-      });
-    }
+    sincronizarPedidoTempComComanda(num);
   }
 
   mudarTela("atendimento", num);
@@ -1784,13 +1810,27 @@ function renomearClienteAtual(){
 
 function salvarRascunhoAutomatico(){
   if(telaAtual !== "atendimento" || !mesaSelecionada) return;
+  const numMesaStr = String(mesaSelecionada);
   const itens = itensTempComClientes();
-  const total = totalTemp();
-  const comandaAtual = comandas[mesaSelecionada] || {};
+  const total = itens.reduce((s, i) => s + (Number(i.qtd) || 0) * (Number(i.preco) || 0), 0);
+  const comandaAtual = comandas[numMesaStr] || {};
+
+  // Atualiza imediatamente em memória para nunca ficar dessincronizado ao voltar para Mesas
+  comandas[numMesaStr] = {
+    ...comandaAtual,
+    garcom: garcomTemp || comandaAtual.garcom || (modoCliente ? "Cliente Online" : ""),
+    itens: itens,
+    itensPagos: comandaAtual.itensPagos || [],
+    total: total,
+    criadoEm: comandaAtual.criadoEm || Date.now(),
+    atualizadoEm: Date.now(),
+    origemPedido: modoCliente ? 'cliente' : 'garcom'
+  };
 
   const dadosMesa = { 
-    garcom: garcomTemp || (modoCliente ? "Cliente Online" : ""), 
+    garcom: comandas[numMesaStr].garcom, 
     itens: itens, 
+    itensPagos: comandaAtual.itensPagos || [],
     total: total, 
     criadoEm: comandaAtual.criadoEm || Date.now(),
     atualizadoEm: Date.now(),
@@ -1806,7 +1846,7 @@ function salvarRascunhoAutomatico(){
     };
   }
 
-  db.collection("comandas").doc(String(mesaSelecionada)).set(dadosMesa, { merge: true }).catch(err => console.error(err));
+  db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true }).catch(err => console.error(err));
 }
 
 function alterarQtd(nome, delta){ 
@@ -1913,11 +1953,16 @@ function totalTemp(){
 }
 
 function atualizarBar(){
+  const bar = document.getElementById("cartBar");
+  if (!bar) return;
+  if (telaAtual !== "atendimento") {
+    bar.classList.remove("show-cart");
+    return;
+  }
   const itensArr = itensTempComClientes();
   const total = totalTemp();
   const totalItens = itensArr.reduce((a,b) => a+b.qtd, 0);
-  const bar = document.getElementById("cartBar");
-  if(telaAtual === "atendimento" && totalItens){
+  if(totalItens > 0){
     bar.classList.add("show-cart");
     document.getElementById("cartCount").textContent = `${totalItens} ${totalItens === 1 ? "item" : "itens"}`;
     document.getElementById("cartTotal").textContent = br(total);
@@ -2535,10 +2580,20 @@ function salvarComanda(numeroMesa) {
     salvandoPedidoEmAndamento = true;
 
     const comandaAtual = comandas[numMesaStr] || {};
-    let totalGeralAcumulado = totalTemp();
+    let totalGeralAcumulado = itens.reduce((s, i) => s + (Number(i.qtd) || 0) * (Number(i.preco) || 0), 0);
+
+    comandas[numMesaStr] = {
+      ...comandaAtual,
+      garcom: garcomTemp || comandaAtual.garcom || (modoCliente ? "Cliente Online" : ""),
+      itens: itens,
+      itensPagos: comandaAtual.itensPagos || [],
+      total: totalGeralAcumulado,
+      criadoEm: comandaAtual.criadoEm || Date.now(),
+      atualizadoEm: Date.now()
+    };
 
     const dadosMesa = { 
-      garcom: garcomTemp || (modoCliente ? "Cliente Online" : ""), 
+      garcom: comandas[numMesaStr].garcom, 
       itens: itens, 
       itensPagos: comandaAtual.itensPagos || [], 
       total: totalGeralAcumulado, 
@@ -2646,7 +2701,13 @@ function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
     }
   }
   salvarRascunhoAutomatico();
-  abrirCarrinho();
+  renderProdutos();
+  atualizarBar();
+  if (itensTempComClientes().length === 0) {
+    fecharModal();
+  } else {
+    abrirCarrinho();
+  }
 }
 
 function fecharModal(){ document.getElementById("modal").classList.remove("show"); }
@@ -3865,7 +3926,7 @@ function renderAtendimento(){
     </div>
 
     <div class="topbar" style="margin-bottom:14px">
-      ${modoCliente ? '' : `<button class="back" onclick="mudarTela('mesas')">←</button>`}
+      ${modoCliente ? '' : `<button class="back" onclick="salvarRascunhoAutomatico(); mudarTela('mesas')">←</button>`}
       <div class="mesa-head">
         <h2>${mesaSelecionada ? `Mesa ${pad(mesaSelecionada)}` : 'Cardápio Digital'} — Pedido</h2>
         <p>Adicionando para: <b>${escapeHTML(clienteAtual)}</b></p>
