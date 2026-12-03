@@ -722,6 +722,9 @@ const TOTAL_MESAS = 45;
 // TEMPO DO SELO "NOVO" (2 MINUTOS E 30 SEGUNDOS = 150.000 ms)
 const TEMPO_SELO_NOVO_MS = 150000;
 
+// CATEGORIAS DE BEBIDAS QUE DEVEM SER AGRUPADAS AUTOMATICAMENTE
+const CATEGORIAS_BEBIDAS_AGRUPAR = ["BEBIDAS", "REFRIGERANTES", "SUCOS"];
+
 // IDENTIFICADOR ÚNICO DESTA SESSÃO/CELULAR PARA CONTROLE DE EDIÇÃO SIMULTÂNEA
 const SESSAO_GARCOM_UID = 'dev_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36);
 let mesaVisualizandoAtual = null;
@@ -1003,6 +1006,18 @@ const pad = n => String(n).padStart(2,"0");
 
 function gerarIdRemessa() {
   return 'rem_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+}
+
+// Helper: Verifica se um produto pertence às categorias de Bebidas / Refrigerantes / Sucos
+function ehProdutoBebida(nomeProd) {
+  if (!nomeProd) return false;
+  const nomeLower = nomeProd.toLowerCase();
+  for (const cat of CATEGORIAS_BEBIDAS_AGRUPAR) {
+    if ((cardapio[cat] || []).some(p => p[0].toLowerCase() === nomeLower)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Helper: Verifica se um item/remessa deve ser marcado como NOVO (2 minutos e 30 segundos)
@@ -1555,6 +1570,7 @@ function removerItemAdmin(cat, idx){
   }
 }
 
+// Sincroniza pedidoTemp agrupando bebidas iguais por cliente e mantendo comidas separadas por remessa
 function sincronizarPedidoTempComComanda(numMesa) {
   const c = comandas[numMesa];
   const novoPedidoTemp = {};
@@ -1562,6 +1578,20 @@ function sincronizarPedidoTempComComanda(numMesa) {
     c.itens.forEach((it, idx) => {
       const cli = it.cliente || "Cliente 1";
       if (!novoPedidoTemp[cli]) novoPedidoTemp[cli] = [];
+
+      if (ehProdutoBebida(it.nome)) {
+        const existente = novoPedidoTemp[cli].find(r => r.nome === it.nome);
+        if (existente) {
+          existente.qtd += (Number(it.qtd) || 0);
+          if ((it.timestampItem || 0) >= (existente.timestampItem || 0)) {
+            existente.horario = it.horario || existente.horario;
+            existente.timestampItem = it.timestampItem || existente.timestampItem;
+          }
+          if (isItemNovo(it)) existente.isNovo = true;
+          return;
+        }
+      }
+
       novoPedidoTemp[cli].push({
         idRemessa: it.idRemessa || `rem_old_${idx}_${it.timestampItem || 0}`,
         nome: it.nome,
@@ -1734,7 +1764,7 @@ function mudarTela(t, num=null){
   window.scrollTo(0,0);
 }
 
-// ----------------- GESTÃO DE PEDIDOS POR REMESSA (SEM FUNDIR ITENS ANTIGOS) -----------------
+// ----------------- GESTÃO DE PEDIDOS POR REMESSA (BEBIDAS AGRUPADAS / COMIDAS POR REMESSA) -----------------
 function abrirMesa(num){
   mesaSelecionada = Number(num);
   pedidoTemp = {};
@@ -1846,7 +1876,7 @@ function salvarRascunhoAutomatico(){
   db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true }).catch(err => console.error(err));
 }
 
-// Cria sempre uma nova remessa ao clicar em "+" na tela de pedido (agrupa só se for dentro de 10 segundos no mesmo toque rápido)
+// Bebidas são sempre agrupadas no mesmo registro do cliente; comidas criam nova remessa se passar de 10s
 function alterarQtd(nome, delta){ 
   let pObj = produtosFlat().find(p => p.nome === nome);
   if(pObj && pObj.indisponivel){
@@ -1860,30 +1890,55 @@ function alterarQtd(nome, delta){
   const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
   const catDoItem = pObj ? pObj.cat : "";
   const precoItem = pObj ? Number(pObj.preco) : 0;
+  const ehBebida = CATEGORIAS_BEBIDAS_AGRUPAR.includes(catDoItem) || ehProdutoBebida(nome);
 
   if (delta > 0) {
-    // Agrupa somente toques consecutivos em menos de 10 segundos (ex: clicou "+" 3x seguidas na hora de pedir)
-    // Qualquer adição posterior entra como UMA NOVA REMESSA separada na lista!
-    let remessaToqueRapido = [...listaCli].reverse().find(r =>
-      r.nome === nome &&
-      r.statusCozinha === 'pendente' &&
-      (agora - (r.timestampItem || 0) < 10000)
-    );
-
-    if (remessaToqueRapido) {
-      remessaToqueRapido.qtd += delta;
-      remessaToqueRapido.isNovo = true;
+    if (ehBebida) {
+      // Agrupa sempre no mesmo registro da bebida para este cliente
+      let bebidaExistente = listaCli.find(r => r.nome === nome);
+      if (bebidaExistente) {
+        bebidaExistente.qtd += delta;
+        bebidaExistente.horario = horarioAtualStr;
+        bebidaExistente.timestampItem = agora;
+        bebidaExistente.isNovo = true;
+        if (bebidaExistente.statusCozinha === 'pronto') {
+          bebidaExistente.statusCozinha = 'pendente';
+        }
+      } else {
+        listaCli.push({
+          idRemessa: gerarIdRemessa(),
+          nome: nome,
+          qtd: delta,
+          preco: precoItem,
+          statusCozinha: 'pendente',
+          horario: horarioAtualStr,
+          timestampItem: agora,
+          isNovo: true
+        });
+      }
     } else {
-      listaCli.push({
-        idRemessa: gerarIdRemessa(),
-        nome: nome,
-        qtd: delta,
-        preco: precoItem,
-        statusCozinha: categoriasComPreparo.includes(catDoItem) ? 'pendente' : '',
-        horario: horarioAtualStr,
-        timestampItem: agora,
-        isNovo: true
-      });
+      // Comidas: agrupa somente toques consecutivos em menos de 10 segundos; depois cria nova remessa
+      let remessaToqueRapido = [...listaCli].reverse().find(r =>
+        r.nome === nome &&
+        r.statusCozinha === 'pendente' &&
+        (agora - (r.timestampItem || 0) < 10000)
+      );
+
+      if (remessaToqueRapido) {
+        remessaToqueRapido.qtd += delta;
+        remessaToqueRapido.isNovo = true;
+      } else {
+        listaCli.push({
+          idRemessa: gerarIdRemessa(),
+          nome: nome,
+          qtd: delta,
+          preco: precoItem,
+          statusCozinha: categoriasComPreparo.includes(catDoItem) ? 'pendente' : '',
+          horario: horarioAtualStr,
+          timestampItem: agora,
+          isNovo: true
+        });
+      }
     }
   } else if (delta < 0) {
     for (let i = listaCli.length - 1; i >= 0; i--) {
@@ -2531,16 +2586,40 @@ function processarTextoVoz(texto) {
       }
 
       if(!pedidoTemp[clienteAtual]) pedidoTemp[clienteAtual] = [];
-      pedidoTemp[clienteAtual].push({
-        idRemessa: gerarIdRemessa(),
-        nome: p.nome,
-        qtd: qtd,
-        preco: Number(p.preco) || 0,
-        statusCozinha: categoriasComPreparo.includes(p.cat) ? 'pendente' : '',
-        horario: horarioAtualStr,
-        timestampItem: agora,
-        isNovo: true
-      });
+      const ehBebida = CATEGORIAS_BEBIDAS_AGRUPAR.includes(p.cat) || ehProdutoBebida(p.nome);
+
+      if (ehBebida) {
+        let bebidaExistente = pedidoTemp[clienteAtual].find(r => r.nome === p.nome);
+        if (bebidaExistente) {
+          bebidaExistente.qtd += qtd;
+          bebidaExistente.horario = horarioAtualStr;
+          bebidaExistente.timestampItem = agora;
+          bebidaExistente.isNovo = true;
+          if (bebidaExistente.statusCozinha === 'pronto') bebidaExistente.statusCozinha = 'pendente';
+        } else {
+          pedidoTemp[clienteAtual].push({
+            idRemessa: gerarIdRemessa(),
+            nome: p.nome,
+            qtd: qtd,
+            preco: Number(p.preco) || 0,
+            statusCozinha: 'pendente',
+            horario: horarioAtualStr,
+            timestampItem: agora,
+            isNovo: true
+          });
+        }
+      } else {
+        pedidoTemp[clienteAtual].push({
+          idRemessa: gerarIdRemessa(),
+          nome: p.nome,
+          qtd: qtd,
+          preco: Number(p.preco) || 0,
+          statusCozinha: categoriasComPreparo.includes(p.cat) ? 'pendente' : '',
+          horario: horarioAtualStr,
+          timestampItem: agora,
+          isNovo: true
+        });
+      }
       adicionados++;
     }
   });
@@ -2681,7 +2760,7 @@ function abrirCarrinho(){
  document.getElementById("modal").classList.add("show");
 }
 
-// No carrinho: "-" reduz/remove a remessa específica; "+" cria uma NOVA remessa sem alterar remessas antigas
+// No carrinho: clicar em "+" ou "-" atualiza diretamente a quantidade exibida naquela linha
 function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
   if(!pedidoTemp[cli]) pedidoTemp[cli] = [];
   let listaCli = pedidoTemp[cli];
@@ -2691,17 +2770,26 @@ function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
   }
 
   if (delta > 0) {
+    const pObj = produtosFlat().find(p => p.nome === nomeProd);
+    if (pObj && pObj.indisponivel) {
+      showToast(`O item "${nomeProd}" está esgotado no momento.`, true);
+      return;
+    }
+
     const agora = Date.now();
     const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
-    const pObj = produtosFlat().find(p => p.nome === nomeProd);
     const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
     const catDoItem = pObj ? pObj.cat : "";
     const precoItem = idx !== -1 ? Number(listaCli[idx].preco) : (pObj ? Number(pObj.preco) : 0);
 
-    // Se a própria remessa acabou de ser criada (menos de 10s), incrementa; caso contrário, cria uma remessa nova separada
-    if (idx !== -1 && listaCli[idx].statusCozinha === 'pendente' && (agora - (listaCli[idx].timestampItem || 0) < 10000)) {
+    if (idx !== -1) {
       listaCli[idx].qtd += delta;
+      listaCli[idx].horario = horarioAtualStr;
+      listaCli[idx].timestampItem = agora;
       listaCli[idx].isNovo = true;
+      if (listaCli[idx].statusCozinha === 'pronto') {
+        listaCli[idx].statusCozinha = 'pendente';
+      }
     } else {
       listaCli.push({
         idRemessa: gerarIdRemessa(),
@@ -2884,6 +2972,45 @@ function agruparItensParaPagamento(listaItens, agruparPorCliente = true) {
     mapa[chave].qtd += Number(it.qtd) || 0;
   });
   return Object.values(mapa);
+}
+
+// Helper: Agrupa apenas bebidas (BEBIDAS, REFRIGERANTES, SUCOS) por cliente + produto na exibição de comandas, mantendo comidas separadas
+function agruparApenasBebidasParaExibicao(listaItens) {
+  const resultado = [];
+  const mapaBebidas = {};
+
+  (listaItens || []).forEach(it => {
+    if (ehProdutoBebida(it.nome)) {
+      const cli = it.cliente || 'Cliente 1';
+      const chave = `${cli}___${it.nome}`;
+      if (!mapaBebidas[chave]) {
+        mapaBebidas[chave] = {
+          ...it,
+          cliente: cli,
+          qtd: Number(it.qtd) || 0,
+          preco: Number(it.preco) || 0,
+          _ehNovoAgrupado: isItemNovo(it)
+        };
+        resultado.push(mapaBebidas[chave]);
+      } else {
+        const reg = mapaBebidas[chave];
+        reg.qtd += Number(it.qtd) || 0;
+        if ((it.timestampItem || 0) >= (reg.timestampItem || 0)) {
+          reg.horario = it.horario || reg.horario;
+          reg.timestampItem = it.timestampItem || reg.timestampItem;
+          reg.statusCozinha = it.statusCozinha || reg.statusCozinha;
+        }
+        if (isItemNovo(it)) reg._ehNovoAgrupado = true;
+      }
+    } else {
+      resultado.push({
+        ...it,
+        _ehNovoAgrupado: isItemNovo(it)
+      });
+    }
+  });
+
+  return resultado;
 }
 
 function enviarContaWhatsApp(num) {
@@ -3838,10 +3965,11 @@ function renderComandas(){
       let textoSemConsumo = calcularTempoSemConsumo(c);
       let produtosListaHTML = "";
       if(c.itens && c.itens.length > 0){
+        const itensExibicao = agruparApenasBebidasParaExibicao(c.itens);
         produtosListaHTML = `
           <div class="comanda-produtos-box">
-            ${c.itens.map(it => {
-              let ehNovo = isItemNovo(it);
+            ${itensExibicao.map(it => {
+              let ehNovo = it._ehNovoAgrupado !== undefined ? it._ehNovoAgrupado : isItemNovo(it);
               let statusCoz = it.statusCozinha || '';
               let badgeHtml = '';
               if (statusCoz === 'pronto') {
@@ -3868,12 +3996,13 @@ function renderComandas(){
 
       let itensPagosHTML = "";
       if(c.itensPagos && c.itensPagos.length > 0){
+        const itensPagosExibicao = agruparApenasBebidasParaExibicao(c.itensPagos);
         itensPagosHTML = `
           <div style="margin-top:8px;padding:8px 10px;background:rgba(16, 185, 129, 0.08);border:1px solid rgba(16, 185, 129, 0.25);border-radius:14px">
             <div style="font-size:11px;font-weight:900;color:#10b981;margin-bottom:4px;display:flex;align-items:center;gap:4px">
               <span>✅</span> ITENS JÁ PAGOS
             </div>
-            ${c.itensPagos.map(it => `
+            ${itensPagosExibicao.map(it => `
               <div style="font-size:11px;display:flex;justify-content:space-between;padding:2px 0;color:var(--muted)">
                 <span><b>[${escapeHTML(it.cliente || 'Cliente 1')}]</b> ${it.qtd}x ${escapeHTML(it.nome)}</span>
                 <span>${br(it.qtd * it.preco)}</span>
