@@ -727,13 +727,26 @@ const SESSAO_GARCOM_UID = 'dev_' + Math.random().toString(36).substring(2, 10) +
 let mesaVisualizandoAtual = null;
 let intervalPresencaMesa = null;
 
-// Função utilitária para Sanitização/Escape contra ataques XSS
+// Sanitização contra XSS em HTML
 function escapeHTML(str) {
   if (typeof str !== 'string') return str;
   return str.replace(/[&<>'"]/g, 
     tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
   );
 }
+
+// Sanitização para strings dentro de atributos onclick="..." (evita quebra por apóstrofos/barras)
+function escapeJS(str) {
+  if (typeof str !== 'string') return str;
+  return str
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r');
+}
+
+const attrSafe = str => escapeHTML(escapeJS(str));
 
 const firebaseConfig = {
   apiKey: "AIzaSyBP_3bvi9PnViCPkIQqEdoF1I7BcItfHEY",
@@ -773,6 +786,7 @@ const urlParams = new URLSearchParams(window.location.search);
 const modoCliente = urlParams.get('modo') === 'delivery' || urlParams.has('mesa');
 const mesaUrlCliente = parseInt(urlParams.get('mesa')) || null;
 const telefoneCliente = urlParams.get('fone') || null;
+let comandaClienteCarregada = false;
 
 if (modoCliente && telefoneCliente) {
   const urlAtual = window.location.href;
@@ -922,7 +936,7 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     try {
       let swCode = `
-        self.addEventListener('install', e => e.waitUntil(caches.open('bb-churrasco-v4').then(c => c.addAll(['./']))));
+        self.addEventListener('install', e => e.waitUntil(caches.open('bb-churrasco-v5').then(c => c.addAll(['./']))));
         self.addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(res => res || fetch(e.request))));
         self.addEventListener('push', e => {
           let data = e.data ? e.data.json() : { title: '🔥 B.B CHURRASCO', body: 'Novo Pedido!' };
@@ -991,7 +1005,6 @@ let cancelamentos = [];
 localStorage.removeItem('bb_garcom_atual');
 let garcomSessao = "";
 let telaAtual = "mesas", mesaSelecionada = null;
-// Estrutura de pedidoTemp: { [cliente]: [ { idRemessa, nome, qtd, preco, statusCozinha, horario, timestampItem, isNovo } ] }
 let pedidoTemp = {};
 let clienteAtual = "Cliente 1", garcomTemp = "", categoriaAtual = "CHURRASCOS";
 let filtroMesaAtual = "todas";
@@ -1014,14 +1027,14 @@ function isItemNovo(item) {
 }
 
 // ----------------- GESTÃO DE PERÍODO (DATA + HORA INICIAL E FINAL) & DIAS DA SEMANA -----------------
-const DIAS_SEMANA_PT = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
-const DIAS_SEMANA_CURTO = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+const DIAS_SEMANA_PT = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sábado", "Sexta-feira"];
+const DIAS_SEMANA_CORRETO = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
 
 function obterDiaSemanaPorTimestamp(ts) {
   if (!ts) return "";
   const d = new Date(ts);
   if (isNaN(d.getTime())) return "";
-  return DIAS_SEMANA_PT[d.getDay()];
+  return DIAS_SEMANA_CORRETO[d.getDay()];
 }
 
 function formatarDateParaInputDateTimeLocal(dateObj) {
@@ -1037,7 +1050,7 @@ function formatarDateTimeLocalParaBR(dtLocalStr) {
   if (!dtLocalStr) return "";
   const d = new Date(dtLocalStr);
   if (isNaN(d.getTime())) return dtLocalStr;
-  const diaSemana = DIAS_SEMANA_PT[d.getDay()];
+  const diaSemana = DIAS_SEMANA_CORRETO[d.getDay()];
   const dia = pad(d.getDate());
   const mes = pad(d.getMonth() + 1);
   const ano = d.getFullYear();
@@ -1099,11 +1112,26 @@ function registroDentroDoPeriodo(reg) {
   return ts >= tsInicio && ts <= tsFim;
 }
 
-const SENHAS_SETORES = {
+// Senhas gerenciadas dinamicamente no Firestore (configuracoes/senhas)
+let SENHAS_SISTEMA = {
+  admin: "2201",
   cozinha: "1234",
   churrasco: "5678",
   bebidas: "9012"
 };
+
+function carregarSenhasDinamicas() {
+  if (modoCliente) return;
+  db.collection("configuracoes").doc("senhas").onSnapshot(doc => {
+    if (doc.exists) {
+      const d = doc.data();
+      if (d.admin) SENHAS_SISTEMA.admin = String(d.admin);
+      if (d.cozinha) SENHAS_SISTEMA.cozinha = String(d.cozinha);
+      if (d.churrasco) SENHAS_SISTEMA.churrasco = String(d.churrasco);
+      if (d.bebidas) SENHAS_SISTEMA.bebidas = String(d.bebidas);
+    }
+  }, () => {});
+}
 
 function tentarAcessarSetor(setor){
   if(usuarioLogadoEmail && usuarioLogadoEmail.toLowerCase().includes('admin')){
@@ -1120,7 +1148,7 @@ function tentarAcessarSetor(setor){
   let senhaDigitada = prompt(`🔒 Digite a senha de acesso para a tela de ${setor.toUpperCase()}:`);
   if(senhaDigitada === null) return;
 
-  if(senhaDigitada === SENHAS_SETORES[setor]){
+  if(senhaDigitada === SENHAS_SISTEMA[setor]){
     sessionStorage.setItem(`acesso_${setor}`, "true");
     showToast(`Acesso liberado para ${setor}!`);
     mudarTela(setor);
@@ -1401,11 +1429,35 @@ function comprimirImagemParaBase64(file, callback) {
 function abrirPainelAdmin(){
   let senha = prompt("Digite a senha do Administrador:");
   if(senha === null) return;
-  if(senha !== "2201"){
+  if(senha !== SENHAS_SISTEMA.admin){
     showToast("Senha incorreta!", true);
     return;
   }
   renderizarPainelAdmin();
+}
+
+function salvarSenhasSetoresAdmin() {
+  const novaAdmin = document.getElementById('senhaAdminInput')?.value.trim();
+  const novaCozinha = document.getElementById('senhaCozinhaInput')?.value.trim();
+  const novaChurrasco = document.getElementById('senhaChurrascoInput')?.value.trim();
+  const novaBebidas = document.getElementById('senhaBebidasInput')?.value.trim();
+
+  if (!novaAdmin || !novaCozinha || !novaChurrasco || !novaBebidas) {
+    showToast("Preencha todas as senhas antes de salvar.", true);
+    return;
+  }
+
+  db.collection("configuracoes").doc("senhas").set({
+    admin: novaAdmin,
+    cozinha: novaCozinha,
+    churrasco: novaChurrasco,
+    bebidas: novaBebidas
+  }).then(() => {
+    SENHAS_SISTEMA = { admin: novaAdmin, cozinha: novaCozinha, churrasco: novaChurrasco, bebidas: novaBebidas };
+    showToast("🔐 Senhas atualizadas com sucesso!");
+  }).catch(err => {
+    showToast("Erro ao salvar senhas: " + err.message, true);
+  });
 }
 
 function renderizarPainelAdmin(){
@@ -1413,7 +1465,7 @@ function renderizarPainelAdmin(){
     <div class="card" style="margin-bottom:14px;padding:12px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
         <h3 style="margin:0;font-size:15px;font-weight:900;color:var(--brand)">📁 ${escapeHTML(cat)}</h3>
-        <button class="secondary" style="width:auto;padding:4px 10px;font-size:11px;margin:0" onclick="adicionarItemAdmin('${escapeHTML(cat)}')">+ Novo Item</button>
+        <button class="secondary" style="width:auto;padding:4px 10px;font-size:11px;margin:0" onclick="adicionarItemAdmin('${attrSafe(cat)}')">+ Novo Item</button>
       </div>
       <div style="display:flex;flex-direction:column;gap:6px">
         ${cardapio[cat].map((item, idx) => {
@@ -1430,9 +1482,9 @@ function renderizarPainelAdmin(){
               </div>
             </div>
             <div style="display:flex;gap:4px">
-              <button onclick="alternarIndisponivelAdmin('${escapeHTML(cat)}',${idx})" style="padding:6px 8px;border-radius:8px;border:0;background:${indisponivel ? 'rgba(16,185,129,0.2)' : 'rgba(211,47,47,0.1)'};color:${indisponivel ? '#10b981' : 'var(--brand)'};cursor:pointer;font-weight:900" title="Marcar Esgotado">${indisponivel ? 'Disponível' : 'Esgotar'}</button>
-              <button onclick="editarItemAdmin('${escapeHTML(cat)}',${idx})" style="padding:6px 8px;border-radius:8px;border:0;background:var(--card);color:var(--ink);cursor:pointer;font-weight:900">✏️</button>
-              <button onclick="removerItemAdmin('${escapeHTML(cat)}',${idx})" style="padding:6px 8px;border-radius:8px;border:0;background:rgba(211,47,47,0.15);color:var(--brand);cursor:pointer;font-weight:900">🗑️</button>
+              <button onclick="alternarIndisponivelAdmin('${attrSafe(cat)}',${idx})" style="padding:6px 8px;border-radius:8px;border:0;background:${indisponivel ? 'rgba(16,185,129,0.2)' : 'rgba(211,47,47,0.1)'};color:${indisponivel ? '#10b981' : 'var(--brand)'};cursor:pointer;font-weight:900" title="Marcar Esgotado">${indisponivel ? 'Disponível' : 'Esgotar'}</button>
+              <button onclick="editarItemAdmin('${attrSafe(cat)}',${idx})" style="padding:6px 8px;border-radius:8px;border:0;background:var(--card);color:var(--ink);cursor:pointer;font-weight:900">✏️</button>
+              <button onclick="removerItemAdmin('${attrSafe(cat)}',${idx})" style="padding:6px 8px;border-radius:8px;border:0;background:rgba(211,47,47,0.15);color:var(--brand);cursor:pointer;font-weight:900">🗑️</button>
             </div>
           </div>
         `}).join('')}
@@ -1440,8 +1492,31 @@ function renderizarPainelAdmin(){
     </div>
   `).join('');
 
-  document.getElementById("modalTitle").textContent = "⚙️ Painel Administrativo — Gestão de Cardápio";
+  document.getElementById("modalTitle").textContent = "⚙️ Painel Administrativo";
   document.getElementById("modalBody").innerHTML = `
+    <div class="card" style="margin-bottom:14px;padding:12px">
+      <h3 style="margin:0 0 8px 0;font-size:14px;font-weight:900;color:var(--brand)">🔐 Senhas de Acesso aos Setores</h3>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px">
+        <div>
+          <label style="font-weight:800;color:var(--muted)">Admin</label>
+          <input type="text" id="senhaAdminInput" value="${escapeHTML(SENHAS_SISTEMA.admin)}" style="width:100%;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);font-weight:800">
+        </div>
+        <div>
+          <label style="font-weight:800;color:var(--muted)">Cozinha</label>
+          <input type="text" id="senhaCozinhaInput" value="${escapeHTML(SENHAS_SISTEMA.cozinha)}" style="width:100%;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);font-weight:800">
+        </div>
+        <div>
+          <label style="font-weight:800;color:var(--muted)">Churrasco</label>
+          <input type="text" id="senhaChurrascoInput" value="${escapeHTML(SENHAS_SISTEMA.churrasco)}" style="width:100%;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);font-weight:800">
+        </div>
+        <div>
+          <label style="font-weight:800;color:var(--muted)">Bebidas</label>
+          <input type="text" id="senhaBebidasInput" value="${escapeHTML(SENHAS_SISTEMA.bebidas)}" style="width:100%;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);font-weight:800">
+        </div>
+      </div>
+      <button class="secondary" onclick="salvarSenhasSetoresAdmin()" style="margin-top:8px;font-size:12px">Salvar Senhas</button>
+    </div>
+
     <div style="margin-bottom:14px">
       <button class="primary" onclick="adicionarCategoriaAdmin()" style="font-size:12px;padding:10px">+ Criar Nova Categoria</button>
     </div>
@@ -1461,7 +1536,7 @@ function alternarIndisponivelAdmin(cat, idx){
 function adicionarCategoriaAdmin(){
   let novaCat = prompt("Nome da nova categoria (ex: SOBREMESAS):");
   if(!novaCat || !novaCat.trim()) return;
-  novaCat = escapeHTML(novaCat.trim().toUpperCase());
+  novaCat = novaCat.trim().toUpperCase();
   if(cardapio[novaCat]){
     showToast("Categoria já existe.", true);
     return;
@@ -1473,12 +1548,13 @@ function adicionarCategoriaAdmin(){
 
 function adicionarItemAdmin(cat){
   let nome = prompt("Nome do produto:");
-  if(!nome) return;
+  if(!nome || !nome.trim()) return;
+  nome = nome.trim();
   let precoStr = prompt("Preço (ex: 12.50):", "10");
   if(!precoStr) return;
   let preco = parseFloat(precoStr.replace(",", "."));
   if(isNaN(preco)) preco = 0;
-  let desc = prompt("Descrição curta ou detalhe (opcional):", "") || "";
+  let desc = (prompt("Descrição curta ou detalhe (opcional):", "") || "").trim();
 
   document.getElementById("modalTitle").textContent = "📷 Enviar foto do novo prato";
   document.getElementById("modalBody").innerHTML = `
@@ -1486,7 +1562,7 @@ function adicionarItemAdmin(cat){
       <p style="font-size:13px;color:var(--muted);margin-bottom:10px">Selecione uma foto da galeria do seu celular para <b>${escapeHTML(nome)}</b>:</p>
       <input type="file" id="inputFotoNovoItem" accept="image/*" style="margin:10px 0;padding:10px;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;width:100%">
     </div>
-    <button class="primary" onclick="confirmarAdicaoItemAdmin('${escapeHTML(cat)}', '${escapeHTML(nome)}', ${preco}, '${escapeHTML(desc)}')">✅ Adicionar Item</button>
+    <button class="primary" onclick="confirmarAdicaoItemAdmin('${attrSafe(cat)}', '${attrSafe(nome)}', ${preco}, '${attrSafe(desc)}')">✅ Adicionar Item</button>
     <button class="secondary" onclick="renderizarPainelAdmin()">Voltar</button>
   `;
 }
@@ -1509,9 +1585,10 @@ function confirmarAdicaoItemAdmin(cat, nome, preco, desc){
 function editarItemAdmin(cat, idx){
   let item = cardapio[cat][idx];
   let nome = prompt("Editar nome:", item[0]);
-  if(!nome) return;
+  if(!nome || !nome.trim()) return;
+  nome = nome.trim();
   let preco = parseFloat(prompt("Editar preço:", item[1]).replace(",", ".")) || item[1];
-  let desc = prompt("Editar descrição:", item[3] || "") || "";
+  let desc = (prompt("Editar descrição:", item[3] || "") || "").trim();
 
   document.getElementById("modalTitle").textContent = "📷 Alterar Foto do Prato";
   document.getElementById("modalBody").innerHTML = `
@@ -1525,7 +1602,7 @@ function editarItemAdmin(cat, idx){
       <p style="font-size:12px;color:var(--muted)">Escolha uma nova foto direto da galeria (opcional):</p>
       <input type="file" id="inputFotoItemAdmin" accept="image/*" style="margin:10px 0;padding:10px;background:var(--input-bg);border:1px solid var(--border);border-radius:12px;width:100%">
     </div>
-    <button class="primary" onclick="confirmarEdicaoItemAdmin('${escapeHTML(cat)}', ${idx}, '${escapeHTML(nome)}', ${preco}, '${escapeHTML(desc)}')">💾 Salvar Alterações</button>
+    <button class="primary" onclick="confirmarEdicaoItemAdmin('${attrSafe(cat)}', ${idx}, '${attrSafe(nome)}', ${preco}, '${attrSafe(desc)}')">💾 Salvar Alterações</button>
     <button class="secondary" onclick="renderizarPainelAdmin()">Voltar</button>
   `;
 }
@@ -1577,10 +1654,47 @@ function sincronizarPedidoTempComComanda(numMesa) {
   pedidoTemp = novoPedidoTemp;
 }
 
+// Ouvinte dedicado para o cliente (QR Code / Delivery) não sobrescrever a mesa
+let ouvinteMesaClienteIniciado = false;
+function iniciarOuvinteMesaCliente(numMesa) {
+  if (ouvinteMesaClienteIniciado || !numMesa) return;
+  ouvinteMesaClienteIniciado = true;
+  const numStr = String(numMesa);
+
+  db.collection("comandas").doc(numStr).onSnapshot({ includeMetadataChanges: true }, doc => {
+    temPendenciasLocais = doc.metadata.hasPendingWrites;
+    atualizarIndicadorRede();
+
+    if (doc.exists) {
+      const dados = doc.data();
+      if (Array.isArray(dados.itens)) {
+        dados.total = dados.itens.reduce((acc, it) => acc + (Number(it.qtd) || 0) * (Number(it.preco) || 0), 0);
+      }
+      comandas[numStr] = dados;
+      if (!doc.metadata.hasPendingWrites) {
+        sincronizarPedidoTempComComanda(numMesa);
+        renderProdutos();
+        atualizarBar();
+      }
+    } else {
+      delete comandas[numStr];
+      if (!doc.metadata.hasPendingWrites) {
+        pedidoTemp = {};
+        renderProdutos();
+        atualizarBar();
+      }
+    }
+    comandaClienteCarregada = true;
+  }, () => {
+    comandaClienteCarregada = true;
+  });
+}
+
 function iniciarOuvintesFirebase() {
   if (ouvintesFirebaseIniciados) return;
   ouvintesFirebaseIniciados = true;
   carregarCardapioDinamico();
+  carregarSenhasDinamicas();
 
   db.collection("comandas").onSnapshot({ includeMetadataChanges: true }, snapshot => {
     temPendenciasLocais = snapshot.metadata.hasPendingWrites;
@@ -1762,7 +1876,7 @@ function abrirMesa(num){
 }
 
 function atualizarGarcom(v){ 
-  garcomTemp = escapeHTML(v.trim()) || ""; 
+  garcomTemp = v.trim() || ""; 
   garcomSessao = garcomTemp;
   const roleLabel = document.getElementById('user-role-label');
   if (roleLabel && usuarioLogadoEmail && !usuarioLogadoEmail.toLowerCase().includes('admin')) {
@@ -1772,14 +1886,14 @@ function atualizarGarcom(v){
 }
 
 function mudarClienteAtual(novoCli){
-  clienteAtual = escapeHTML(novoCli.trim()) || "Cliente 1";
+  clienteAtual = novoCli.trim() || "Cliente 1";
   renderAtendimento();
 }
 
 function renomearClienteAtual(){
   let novoNome = prompt(`Renomear "${clienteAtual}" para:`, clienteAtual);
   if(!novoNome || !novoNome.trim()) return;
-  novoNome = escapeHTML(novoNome.trim());
+  novoNome = novoNome.trim();
   if(novoNome === clienteAtual) return;
   
   if(pedidoTemp[novoNome] && pedidoTemp[novoNome].length > 0){
@@ -1808,6 +1922,8 @@ function renomearClienteAtual(){
 
 function salvarRascunhoAutomatico(){
   if(telaAtual !== "atendimento" || !mesaSelecionada) return;
+  if(modoCliente && !comandaClienteCarregada) return;
+
   const numMesaStr = String(mesaSelecionada);
   const itens = itensTempComClientes();
   const total = itens.reduce((s, i) => s + (Number(i.qtd) || 0) * (Number(i.preco) || 0), 0);
@@ -1830,7 +1946,7 @@ function salvarRascunhoAutomatico(){
     itensPagos: comandaAtual.itensPagos || [],
     total: total, 
     criadoEm: comandaAtual.criadoEm || Date.now(),
-    atualizadoEm: Date.now(),
+    atualizadoEm: Date.now(), 
     origemPedido: modoCliente ? 'cliente' : 'garcom'
   };
 
@@ -1862,8 +1978,6 @@ function alterarQtd(nome, delta){
   const precoItem = pObj ? Number(pObj.preco) : 0;
 
   if (delta > 0) {
-    // Agrupa somente toques consecutivos em menos de 10 segundos (ex: clicou "+" 3x seguidas na hora de pedir)
-    // Qualquer adição posterior entra como UMA NOVA REMESSA separada na lista!
     let remessaToqueRapido = [...listaCli].reverse().find(r =>
       r.nome === nome &&
       r.statusCozinha === 'pendente' &&
@@ -2034,12 +2148,12 @@ function renderProdutos(){
      </div>
      <div class="prod-action-qty">
        ${indisponivel ? `<span style="font-size:11px;color:#d32f2f;font-weight:900">Indisponível</span>` : (q === 0 ? `
-         <button class="btn-circle-plus" onclick="alterarQtd('${escapeHTML(nome)}',1)">+</button>
+         <button class="btn-circle-plus" onclick="alterarQtd('${attrSafe(nome)}',1)">+</button>
        ` : `
          <div class="qty-control-inline">
-           <button onclick="alterarQtd('${escapeHTML(nome)}',-1)">−</button>
+           <button onclick="alterarQtd('${attrSafe(nome)}',-1)">−</button>
            <span>${q}</span>
-           <button style="background:var(--brand);color:#fff" onclick="alterarQtd('${escapeHTML(nome)}',1)">+</button>
+           <button style="background:var(--brand);color:#fff" onclick="alterarQtd('${attrSafe(nome)}',1)">+</button>
          </div>
        `)}
      </div>
@@ -2057,12 +2171,12 @@ function formatarEsperaFila(timestamp, status) {
   if (!timestamp) return '';
   const diffMin = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
   if (status === 'pronto') {
-    return `<span class="fila-timer fila-verde">há ${diffMin} min</span>`;
+    return `<span class="fila-timer fila-verde" data-fila-ts="${timestamp}" data-fila-status="${status}">há ${diffMin} min</span>`;
   }
   let classe = 'fila-verde';
   if (diffMin >= 10 && diffMin < 20) classe = 'fila-amarelo';
   else if (diffMin >= 20) classe = 'fila-vermelho';
-  return `<span class="fila-timer ${classe}">há ${diffMin} min</span>`;
+  return `<span class="fila-timer ${classe}" data-fila-ts="${timestamp}" data-fila-status="${status}">há ${diffMin} min</span>`;
 }
 
 // ----------------- MÓDULO DA COZINHA / CHURRASCO / BEBIDAS -----------------
@@ -2197,8 +2311,8 @@ function renderCozinha(){
             <small style="color:${corStatus};font-weight:900">${labelStatus}</small>
           </div>
           <div style="display:flex;gap:4px">
-            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando', '${escapeHTML(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Preparar</button>` : ''}
-            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto', '${escapeHTML(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
+            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${attrSafe(item.cliente)}', '${attrSafe(item.nome)}', 'preparando', '${attrSafe(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Preparar</button>` : ''}
+            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${attrSafe(item.cliente)}', '${attrSafe(item.nome)}', 'pronto', '${attrSafe(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
           </div>
         </div>
       </div>
@@ -2312,8 +2426,8 @@ function renderChurrasco(){
             <small style="color:${corStatus};font-weight:900">${labelStatus}</small>
           </div>
           <div style="display:flex;gap:4px">
-            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando', '${escapeHTML(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Assar</button>` : ''}
-            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto', '${escapeHTML(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
+            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${attrSafe(item.cliente)}', '${attrSafe(item.nome)}', 'preparando', '${attrSafe(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Assar</button>` : ''}
+            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${attrSafe(item.cliente)}', '${attrSafe(item.nome)}', 'pronto', '${attrSafe(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
           </div>
         </div>
       </div>
@@ -2440,8 +2554,8 @@ function renderBebidas(){
             <small style="color:${corStatus};font-weight:900">${labelStatus}</small>
           </div>
           <div style="display:flex;gap:4px">
-            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'preparando', '${escapeHTML(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Separar</button>` : ''}
-            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${escapeHTML(item.cliente)}', '${escapeHTML(item.nome)}', 'pronto', '${escapeHTML(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
+            ${item.status === 'pendente' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${attrSafe(item.cliente)}', '${attrSafe(item.nome)}', 'preparando', '${attrSafe(item.idRemessa)}')" style="background:#f59e0b;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Separar</button>` : ''}
+            ${item.status !== 'pronto' ? `<button onclick="atualizarStatusItemCozinha(${item.mesa}, '${attrSafe(item.cliente)}', '${attrSafe(item.nome)}', 'pronto', '${attrSafe(item.idRemessa)}')" style="background:#10b981;color:#fff;border:0;padding:6px 10px;border-radius:8px;font-weight:900;font-size:11px;cursor:pointer">Pronto</button>` : `<span style="font-size:11px;color:#10b981;font-weight:900">Pronto</span>`}
           </div>
         </div>
       </div>
@@ -2558,7 +2672,7 @@ function processarTextoVoz(texto) {
 function adicionarNovoClientePrompt(){
   let nomeCli = prompt("Digite o nome ou apelido da nova pessoa (ex: João, Maria):");
   if(!nomeCli || !nomeCli.trim()) return;
-  nomeCli = escapeHTML(nomeCli.trim());
+  nomeCli = nomeCli.trim();
   if(!pedidoTemp[nomeCli]) pedidoTemp[nomeCli] = [];
   clienteAtual = nomeCli;
   renderAtendimento();
@@ -2606,7 +2720,6 @@ function salvarComanda(numeroMesa) {
     db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true })
       .then(() => {
         salvandoPedidoEmAndamento = false;
-        pedidoTemp = {}; 
         fecharModal();
         showToast(navigator.onLine ? `✅ Pedido enviado com sucesso na Mesa ${pad(numMesaStr)}!` : `🟡 Pedido salvo offline na Mesa ${pad(numMesaStr)} (sincronizará ao voltar a rede).`);
         if(modoCliente) {
@@ -2621,6 +2734,7 @@ function salvarComanda(numeroMesa) {
           `;
           document.getElementById("modal").classList.add("show");
         } else {
+          pedidoTemp = {};
           mudarTela("mesas");
         }
       })
@@ -2663,9 +2777,9 @@ function abrirCarrinho(){
        </div>
        <div style="display:flex;align-items:center;gap:8px">
          <div class="qty-control-inline">
-           <button onclick="alterarQtdCarrinhoModal('${escapeHTML(i.cliente)}', '${escapeHTML(i.idRemessa)}', '${escapeHTML(i.nome)}', -1)">−</button>
+           <button onclick="alterarQtdCarrinhoModal('${attrSafe(i.cliente)}', '${attrSafe(i.idRemessa)}', '${attrSafe(i.nome)}', -1)">−</button>
            <span>${i.qtd}</span>
-           <button style="background:var(--brand);color:#fff" onclick="alterarQtdCarrinhoModal('${escapeHTML(i.cliente)}', '${escapeHTML(i.idRemessa)}', '${escapeHTML(i.nome)}', 1)">+</button>
+           <button style="background:var(--brand);color:#fff" onclick="alterarQtdCarrinhoModal('${attrSafe(i.cliente)}', '${attrSafe(i.idRemessa)}', '${attrSafe(i.nome)}', 1)">+</button>
          </div>
          <strong style="min-width:65px;text-align:right">${br(i.qtd*i.preco)}</strong>
        </div>
@@ -2681,7 +2795,6 @@ function abrirCarrinho(){
  document.getElementById("modal").classList.add("show");
 }
 
-// No carrinho: "-" reduz/remove a remessa específica; "+" cria uma NOVA remessa sem alterar remessas antigas
 function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
   if(!pedidoTemp[cli]) pedidoTemp[cli] = [];
   let listaCli = pedidoTemp[cli];
@@ -2698,7 +2811,6 @@ function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
     const catDoItem = pObj ? pObj.cat : "";
     const precoItem = idx !== -1 ? Number(listaCli[idx].preco) : (pObj ? Number(pObj.preco) : 0);
 
-    // Se a própria remessa acabou de ser criada (menos de 10s), incrementa; caso contrário, cria uma remessa nova separada
     if (idx !== -1 && listaCli[idx].statusCozinha === 'pendente' && (agora - (listaCli[idx].timestampItem || 0) < 10000)) {
       listaCli[idx].qtd += delta;
       listaCli[idx].isNovo = true;
@@ -3239,7 +3351,7 @@ function executarPagamentoConfirmado(num, tipo) {
         itens: itensPagosParaHistorico, 
         horario: agora.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),
         data: agora.toLocaleDateString('pt-BR'),
-        diaSemana: DIAS_SEMANA_PT[agora.getDay()],
+        diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
         timestamp: agora.getTime()
     };
     
@@ -3266,22 +3378,22 @@ function executarPagamentoConfirmado(num, tipo) {
     });
 
   } else {
-    let todos = [...(c.itens || [])];
-    if (c.itensPagos) c.itensPagos.forEach(ip => todos.push({ cliente: ip.cliente, nome: ip.nome, qtd: ip.qtd, preco: ip.preco, horario: ip.horario, timestampItem: ip.timestampItem }));
+    // Registra apenas os itens restantes pagos neste fechamento (os itensPagos já foram registrados nas baixas parciais)
+    const itensRestantes = [...(c.itens || [])];
 
     let novaVenda = { 
         mesa: num, 
         total: Math.max(0, Number(c.total) || 0), 
         pagamento: formaPagamento, 
         garcom: c.garcom || "Sem Garçom", 
-        itens: todos, 
+        itens: itensRestantes, 
         horario: agora.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),
         data: agora.toLocaleDateString('pt-BR'),
-        diaSemana: DIAS_SEMANA_PT[agora.getDay()],
+        diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
         timestamp: agora.getTime()
     };
 
-    if (novaVenda.total > 0 && todos.length) {
+    if (novaVenda.total > 0 && itensRestantes.length) {
       const refHist = db.collection("historico").doc();
       batch.set(refHist, novaVenda);
     }
@@ -3316,10 +3428,10 @@ function cancelarComandaModal(num){
     mesa: num,
     garcom: c.garcom || "Desconhecido",
     totalCancelado: c.total,
-    motivo: escapeHTML(motivo.trim()) || "Não informado",
+    motivo: motivo.trim() || "Não informado",
     horario: agora.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),
     data: agora.toLocaleDateString('pt-BR'),
-    diaSemana: DIAS_SEMANA_PT[agora.getDay()],
+    diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
     timestamp: agora.getTime(),
     itens: c.itens || []
   };
@@ -3336,18 +3448,18 @@ function cancelarComandaModal(num){
 function fecharMesa(num){ dividirContaModal(num); }
 
 function adicionarDespesa(){
-  let desc = prompt("Nome da despesa:"); if(!desc) return;
+  let desc = prompt("Nome da despesa:"); if(!desc || !desc.trim()) return;
   let valor = prompt("Valor em R$:"); if(!valor) return;
   valor = parseFloat(valor.replace(",","."));
   if(isNaN(valor) || valor <= 0){ showToast("Valor inválido.", true); return; }
   const agora = new Date();
   
   let registroDespesa = { 
-      desc: escapeHTML(desc), 
+      desc: desc.trim(), 
       valor, 
       horario: agora.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),
       data: agora.toLocaleDateString('pt-BR'),
-      diaSemana: DIAS_SEMANA_PT[agora.getDay()],
+      diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
       timestamp: agora.getTime()
   };
 
@@ -3505,7 +3617,7 @@ function abrirDetalhesVendaHistorico(index) {
     </div>
 
     ${venda._docId ? `
-      <button class="secondary" onclick="excluirVendaHistorico('${escapeHTML(venda._docId)}', ${Number(venda.mesa || 0)}, ${Number(venda.total || 0)}, '${escapeHTML(horarioExato)}')" style="border-color:var(--brand);color:var(--brand);background:rgba(211,47,47,0.1);margin-bottom:6px">
+      <button class="secondary" onclick="excluirVendaHistorico('${attrSafe(venda._docId)}', ${Number(venda.mesa || 0)}, ${Number(venda.total || 0)}, '${attrSafe(horarioExato)}')" style="border-color:var(--brand);color:var(--brand);background:rgba(211,47,47,0.1);margin-bottom:6px">
         🗑️ Apagar Esta Comanda Fechada (Duplicada)
       </button>
     ` : ''}
@@ -3687,7 +3799,7 @@ function renderRelatorios(){
                <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);font-weight:800">
                  <span>📦 ${qtdItens} ${qtdItens === 1 ? 'item consumido' : 'itens consumidos'}</span>
                  <div style="display:flex;align-items:center;gap:8px">
-                   ${v._docId ? `<button type="button" onclick="event.stopPropagation(); excluirVendaHistorico('${escapeHTML(v._docId)}', ${Number(v.mesa || 0)}, ${valorGerado}, '${escapeHTML(horarioExato)}')" style="border:1px solid rgba(211,47,47,0.3);background:rgba(211,47,47,0.1);color:var(--brand);border-radius:8px;padding:3px 8px;font-size:10px;font-weight:900;cursor:pointer">🗑️ Apagar</button>` : ''}
+                   ${v._docId ? `<button type="button" onclick="event.stopPropagation(); excluirVendaHistorico('${attrSafe(v._docId)}', ${Number(v.mesa || 0)}, ${valorGerado}, '${attrSafe(horarioExato)}')" style="border:1px solid rgba(211,47,47,0.3);background:rgba(211,47,47,0.1);color:var(--brand);border-radius:8px;padding:3px 8px;font-size:10px;font-weight:900;cursor:pointer">🗑️ Apagar</button>` : ''}
                    <span style="color:var(--brand)">Ver detalhes →</span>
                  </div>
                </div>
@@ -3809,8 +3921,8 @@ function renderMesas(){
        <div class="num">Mesa ${pad(i)}</div>
        <div class="badge-status ${statusClass}">${busy ? 'Ocupada' : 'Livre'}</div>
        ${(busy && c.total > 0) ? `<div class="total">${br(c.total)}</div>` : ''}
-       ${(busy && tempoInfo) ? `<div class="timer ${tempoInfo.classe}">${tempoInfo.texto}</div>` : ''}
-       ${(busy && textoSemConsumo) ? `<div class="alerta-parada">${textoSemConsumo}</div>` : ''}
+       ${(busy && tempoInfo) ? `<div class="timer ${tempoInfo.classe}" data-mesa-timer="${i}">${tempoInfo.texto}</div>` : ''}
+       ${(busy && textoSemConsumo) ? `<div class="alerta-parada" data-mesa-parada="${i}">${textoSemConsumo}</div>` : ''}
        ${(busy && c.garcom) ? `<div class="garcom-tag">👤 ${escapeHTML(c.garcom)}</div>` : ''}
      </div>
    `);
@@ -3889,7 +4001,7 @@ function renderComandas(){
             <div>
               <h3>Mesa ${pad(i)}</h3>
               <small class="muted">Garçom: <b>${escapeHTML(c.garcom || 'Sem Garçom')}</b></small>
-              ${textoSemConsumo ? `<div class="alerta-parada" style="display:inline-block;margin-top:4px">${textoSemConsumo}</div>` : ''}
+              ${textoSemConsumo ? `<div class="alerta-parada" data-mesa-parada="${i}" style="display:inline-block;margin-top:4px">${textoSemConsumo}</div>` : ''}
             </div>
             <div style="text-align:right">
               <span class="tag">${br(c.total)}</span>
@@ -3920,7 +4032,7 @@ function renderAtendimento(){
   let catBtns = Object.keys(cardapio).map(cat => {
     let icoMap = { "CHURRASCOS": "🔥", "CARANGUEJO": "🦀", "BEBIDAS": "🍺", "GUARNIÇÕES": "🍚", "PETISCOS": "🍟", "REFRIGERANTES": "🥤", "SUCOS": "🧃", "DIVERSOS": "🚬" };
     return `
-      <div class="side-cat ${categoriaAtual === cat ? 'active' : ''}" data-cat="${escapeHTML(cat)}" onclick="setCategoria('${escapeHTML(cat)}')">
+      <div class="side-cat ${categoriaAtual === cat ? 'active' : ''}" data-cat="${escapeHTML(cat)}" onclick="setCategoria('${attrSafe(cat)}')">
         <span class="cat-ico">${icoMap[cat] || '🍽️'}</span>
         <span>${escapeHTML(cat)}</span>
       </div>
@@ -3932,7 +4044,7 @@ function renderAtendimento(){
   if(!listaPessoasClientes.includes(clienteAtual)) clienteAtual = listaPessoasClientes[0];
 
   let pillsPessoasHTML = listaPessoasClientes.map(cli => `
-    <button onclick="mudarClienteAtual('${escapeHTML(cli)}')" style="padding:6px 14px;border-radius:99px;border:1px solid ${cli === clienteAtual ? 'var(--brand)' : 'var(--border)'};background:${cli === clienteAtual ? 'var(--brand)' : 'var(--input-bg)'};color:${cli === clienteAtual ? '#fff' : 'var(--ink)'};font-weight:900;font-size:12px;cursor:pointer;white-space:nowrap">${escapeHTML(cli)}</button>
+    <button onclick="mudarClienteAtual('${attrSafe(cli)}')" style="padding:6px 14px;border-radius:99px;border:1px solid ${cli === clienteAtual ? 'var(--brand)' : 'var(--border)'};background:${cli === clienteAtual ? 'var(--brand)' : 'var(--input-bg)'};color:${cli === clienteAtual ? '#fff' : 'var(--ink)'};font-weight:900;font-size:12px;cursor:pointer;white-space:nowrap">${escapeHTML(cli)}</button>
   `).join('');
 
   const outrosVendo = (!modoCliente && mesaSelecionada) ? obterOutrosGarconsVendoMesa(mesaSelecionada) : [];
@@ -3944,7 +4056,7 @@ function renderAtendimento(){
     </div>
 
     <div class="topbar" style="margin-bottom:14px">
-      ${modoCliente ? '' : `<button class="back" onclick="salvarRascunhoAutomatico(); mudarTela('mesas')">←</button>`}
+      ${modoCliente ? '' : `<button class="back" onclick="mudarTela('mesas')">←</button>`}
       <div class="mesa-head">
         <h2>${mesaSelecionada ? `Mesa ${pad(mesaSelecionada)}` : 'Cardápio Digital'} — Pedido</h2>
         <p>Adicionando para: <b>${escapeHTML(clienteAtual)}</b></p>
@@ -3991,6 +4103,7 @@ function renderizar(){
     else mesaSelecionada = 1;
     telaAtual = 'atendimento';
     carregarCardapioDinamico();
+    iniciarOuvinteMesaCliente(mesaSelecionada);
     renderAtendimento();
     return;
   }
@@ -4004,9 +4117,48 @@ function renderizar(){
   else if(telaAtual === 'atendimento') renderAtendimento();
 }
 
+// Atualiza apenas os textos de cronômetros e avisos de presença sem destruir o DOM ativo
+function atualizarCronometrosNaTela() {
+  if (telaAtual === 'atendimento') {
+    atualizarBannerConflitoNaTela();
+    return;
+  }
+
+  document.querySelectorAll('[data-mesa-timer]').forEach(el => {
+    const m = el.getAttribute('data-mesa-timer');
+    const c = comandas[m];
+    if (c && c.criadoEm) {
+      const info = calcularTempoDecorrido(c.criadoEm);
+      el.className = `timer ${info.classe}`;
+      el.textContent = info.texto;
+    }
+  });
+
+  document.querySelectorAll('[data-mesa-parada]').forEach(el => {
+    const m = el.getAttribute('data-mesa-parada');
+    const c = comandas[m];
+    if (c) {
+      const txt = calcularTempoSemConsumo(c);
+      if (txt) el.textContent = txt;
+    }
+  });
+
+  document.querySelectorAll('[data-fila-ts]').forEach(el => {
+    const ts = Number(el.getAttribute('data-fila-ts'));
+    const status = el.getAttribute('data-fila-status');
+    if (ts) {
+      const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+      el.textContent = `há ${diffMin} min`;
+      if (status !== 'pronto') {
+        el.className = `fila-timer ${diffMin >= 20 ? 'fila-vermelho' : (diffMin >= 10 ? 'fila-amarelo' : 'fila-verde')}`;
+      }
+    }
+  });
+}
+
 setInterval(() => {
-  if (!modoCliente && ['mesas', 'comandas', 'cozinha', 'churrasco', 'bebidas'].includes(telaAtual)) {
-    renderizar();
+  if (!modoCliente) {
+    atualizarCronometrosNaTela();
   }
 }, 30000);
 
