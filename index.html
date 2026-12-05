@@ -1006,7 +1006,8 @@ localStorage.removeItem('bb_garcom_atual');
 let garcomSessao = "";
 let telaAtual = "mesas", mesaSelecionada = null;
 let pedidoTemp = {};
-let clienteAtual = "Cliente 1", garcomTemp = "", categoriaAtual = "CHURRASCOS";
+let remessasSessaoAtual = new Set();
+let clienteAtual = "Cliente 1", garcomTemp = "", categoriaAtual = "PROMOÇÃO";
 let filtroMesaAtual = "todas";
 let termoBuscaProduto = "";
 let usuarioLogadoEmail = "";
@@ -1290,6 +1291,9 @@ function showToast(msg, isError = false){
 
 // ----------------- CARDÁPIO PADRÃO & GESTÃO DINÂMICA -----------------
 let cardapio = {
+  "PROMOÇÃO":[
+    ["Camarão (Promoção)", 20, "🍤", "Porção promocional", false]
+  ],
   "CHURRASCOS":[
     ["Cupim", 10, "🍖", "", false],
     ["Frango", 8, "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=150", "Suculento espeto de frango", false],
@@ -1376,7 +1380,16 @@ let cardapio = {
 function carregarCardapioDinamico(){
   db.collection("configuracoes").doc("cardapio").get().then(doc => {
     if(doc.exists && doc.data().dados){
-      cardapio = doc.data().dados;
+      const dadosFirebase = doc.data().dados;
+      // Garante que a categoria PROMOÇÃO esteja presente mesmo se o banco ainda não tiver sido salvo depois
+      if(!dadosFirebase["PROMOÇÃO"]){
+        cardapio = {
+          "PROMOÇÃO": [["Camarão (Promoção)", 20, "🍤", "Porção promocional", false, 0]],
+          ...dadosFirebase
+        };
+      } else {
+        cardapio = dadosFirebase;
+      }
       for(let cat in cardapio){
         cardapio[cat] = cardapio[cat].map(item => {
           if(item.length < 5) item[4] = false; 
@@ -1384,7 +1397,10 @@ function carregarCardapioDinamico(){
           return item;
         });
       }
-      if(telaAtual === "atendimento") renderProdutos();
+      if(!cardapio[categoriaAtual]){
+        categoriaAtual = Object.keys(cardapio)[0] || "PROMOÇÃO";
+      }
+      if(telaAtual === "atendimento") renderAtendimento();
     }
   }).catch(()=>{});
 }
@@ -1680,6 +1696,7 @@ function iniciarOuvinteMesaCliente(numMesa) {
       delete comandas[numStr];
       if (!doc.metadata.hasPendingWrites) {
         pedidoTemp = {};
+        remessasSessaoAtual.clear();
         renderProdutos();
         atualizarBar();
       }
@@ -1839,6 +1856,7 @@ function mudarTela(t, num=null){
       limparPresencaNaMesa(mesaVisualizandoAtual);
     }
     pedidoTemp = {};
+    remessasSessaoAtual.clear();
     mesaSelecionada = null;
   }
   telaAtual = t; 
@@ -1848,10 +1866,11 @@ function mudarTela(t, num=null){
   window.scrollTo(0,0);
 }
 
-// ----------------- GESTÃO DE PEDIDOS POR REMESSA (SEM FUNDIR ITENS ANTIGOS) -----------------
+// ----------------- GESTÃO DE PEDIDOS POR REMESSA -----------------
 function abrirMesa(num){
   mesaSelecionada = Number(num);
   pedidoTemp = {};
+  remessasSessaoAtual.clear();
   clienteAtual = "Cliente 1";
   termoBuscaProduto = "";
   garcomTemp = "";
@@ -1962,7 +1981,7 @@ function salvarRascunhoAutomatico(){
   db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true }).catch(err => console.error(err));
 }
 
-// Cria sempre uma nova remessa ao clicar em "+" na tela de pedido (agrupa só se for dentro de 10 segundos no mesmo toque rápido)
+// Agrupa na remessa que está sendo montada nesta abertura da mesa (sem misturar com remessas antigas já enviadas)
 function alterarQtd(nome, delta){ 
   let pObj = produtosFlat().find(p => p.nome === nome);
   if(pObj && pObj.indisponivel){
@@ -1973,23 +1992,25 @@ function alterarQtd(nome, delta){
   let listaCli = pedidoTemp[clienteAtual];
   const agora = Date.now();
   const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
-  const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
+  const categoriasComPreparo = ["PROMOÇÃO", "CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
   const catDoItem = pObj ? pObj.cat : "";
   const precoItem = pObj ? Number(pObj.preco) : 0;
 
   if (delta > 0) {
-    let remessaToqueRapido = [...listaCli].reverse().find(r =>
+    // Procura uma remessa criada nesta sessão atual (ou pendente recente) para agrupar o mesmo item
+    let remessaAtiva = [...listaCli].reverse().find(r =>
       r.nome === nome &&
-      r.statusCozinha === 'pendente' &&
-      (agora - (r.timestampItem || 0) < 10000)
+      (remessasSessaoAtual.has(r.idRemessa) || (r.statusCozinha === 'pendente' && (agora - (r.timestampItem || 0) < 60000)))
     );
 
-    if (remessaToqueRapido) {
-      remessaToqueRapido.qtd += delta;
-      remessaToqueRapido.isNovo = true;
+    if (remessaAtiva) {
+      remessaAtiva.qtd += delta;
+      remessaAtiva.isNovo = true;
     } else {
+      const novoId = gerarIdRemessa();
+      remessasSessaoAtual.add(novoId);
       listaCli.push({
-        idRemessa: gerarIdRemessa(),
+        idRemessa: novoId,
         nome: nome,
         qtd: delta,
         preco: precoItem,
@@ -2004,6 +2025,7 @@ function alterarQtd(nome, delta){
       if (listaCli[i].nome === nome) {
         listaCli[i].qtd += delta;
         if (listaCli[i].qtd <= 0) {
+          remessasSessaoAtual.delete(listaCli[i].idRemessa);
           listaCli.splice(i, 1);
         }
         break;
@@ -2219,7 +2241,7 @@ function atualizarStatusItemCozinha(mesaNum, clienteName, nomeItem, novoStatus, 
 }
 
 function renderCozinha(){
-  const categoriasCozinha = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES"];
+  const categoriasCozinha = ["PROMOÇÃO", "CARANGUEJO", "PETISCOS", "GUARNIÇÕES"];
   let listaItensTimeline = [];
   let totalQtdCozinha = 0;
   let totalValorCozinha = 0;
@@ -2619,7 +2641,7 @@ function anotarPedidoPorVoz() {
 function processarTextoVoz(texto) {
   let todosProdutos = produtosFlat();
   let adicionados = 0;
-  const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
+  const categoriasComPreparo = ["PROMOÇÃO", "CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
   const agora = Date.now();
   const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
   
@@ -2645,16 +2667,26 @@ function processarTextoVoz(texto) {
       }
 
       if(!pedidoTemp[clienteAtual]) pedidoTemp[clienteAtual] = [];
-      pedidoTemp[clienteAtual].push({
-        idRemessa: gerarIdRemessa(),
-        nome: p.nome,
-        qtd: qtd,
-        preco: Number(p.preco) || 0,
-        statusCozinha: categoriasComPreparo.includes(p.cat) ? 'pendente' : '',
-        horario: horarioAtualStr,
-        timestampItem: agora,
-        isNovo: true
-      });
+      let remessaAtiva = [...pedidoTemp[clienteAtual]].reverse().find(r =>
+        r.nome === p.nome && remessasSessaoAtual.has(r.idRemessa)
+      );
+      if (remessaAtiva) {
+        remessaAtiva.qtd += qtd;
+        remessaAtiva.isNovo = true;
+      } else {
+        const novoId = gerarIdRemessa();
+        remessasSessaoAtual.add(novoId);
+        pedidoTemp[clienteAtual].push({
+          idRemessa: novoId,
+          nome: p.nome,
+          qtd: qtd,
+          preco: Number(p.preco) || 0,
+          statusCozinha: categoriasComPreparo.includes(p.cat) ? 'pendente' : '',
+          horario: horarioAtualStr,
+          timestampItem: agora,
+          isNovo: true
+        });
+      }
       adicionados++;
     }
   });
@@ -2720,6 +2752,7 @@ function salvarComanda(numeroMesa) {
     db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true })
       .then(() => {
         salvandoPedidoEmAndamento = false;
+        remessasSessaoAtual.clear();
         fecharModal();
         showToast(navigator.onLine ? `✅ Pedido enviado com sucesso na Mesa ${pad(numMesaStr)}!` : `🟡 Pedido salvo offline na Mesa ${pad(numMesaStr)} (sincronizará ao voltar a rede).`);
         if(modoCliente) {
@@ -2804,19 +2837,21 @@ function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
   }
 
   if (delta > 0) {
-    const agora = Date.now();
-    const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
-    const pObj = produtosFlat().find(p => p.nome === nomeProd);
-    const categoriasComPreparo = ["CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
-    const catDoItem = pObj ? pObj.cat : "";
-    const precoItem = idx !== -1 ? Number(listaCli[idx].preco) : (pObj ? Number(pObj.preco) : 0);
-
-    if (idx !== -1 && listaCli[idx].statusCozinha === 'pendente' && (agora - (listaCli[idx].timestampItem || 0) < 10000)) {
+    if (idx !== -1) {
+      // Soma diretamente no mesmo item do carrinho sem criar uma nova linha duplicada
       listaCli[idx].qtd += delta;
       listaCli[idx].isNovo = true;
     } else {
+      const agora = Date.now();
+      const horarioAtualStr = new Date().toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+      const pObj = produtosFlat().find(p => p.nome === nomeProd);
+      const categoriasComPreparo = ["PROMOÇÃO", "CARANGUEJO", "PETISCOS", "GUARNIÇÕES", "SUCOS", "CHURRASCOS", "BEBIDAS", "REFRIGERANTES"];
+      const catDoItem = pObj ? pObj.cat : "";
+      const precoItem = pObj ? Number(pObj.preco) : 0;
+      const novoId = gerarIdRemessa();
+      remessasSessaoAtual.add(novoId);
       listaCli.push({
-        idRemessa: gerarIdRemessa(),
+        idRemessa: novoId,
         nome: nomeProd,
         qtd: delta,
         preco: precoItem,
@@ -2829,6 +2864,7 @@ function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
   } else if (delta < 0 && idx !== -1) {
     listaCli[idx].qtd += delta;
     if (listaCli[idx].qtd <= 0) {
+      remessasSessaoAtual.delete(listaCli[idx].idRemessa);
       listaCli.splice(idx, 1);
     }
   }
@@ -3378,7 +3414,6 @@ function executarPagamentoConfirmado(num, tipo) {
     });
 
   } else {
-    // Registra apenas os itens restantes pagos neste fechamento (os itensPagos já foram registrados nas baixas parciais)
     const itensRestantes = [...(c.itens || [])];
 
     let novaVenda = { 
@@ -4030,7 +4065,7 @@ function renderComandas(){
 
 function renderAtendimento(){
   let catBtns = Object.keys(cardapio).map(cat => {
-    let icoMap = { "CHURRASCOS": "🔥", "CARANGUEJO": "🦀", "BEBIDAS": "🍺", "GUARNIÇÕES": "🍚", "PETISCOS": "🍟", "REFRIGERANTES": "🥤", "SUCOS": "🧃", "DIVERSOS": "🚬" };
+    let icoMap = { "PROMOÇÃO": "🏷️", "CHURRASCOS": "🔥", "CARANGUEJO": "🦀", "BEBIDAS": "🍺", "GUARNIÇÕES": "🍚", "PETISCOS": "🍟", "REFRIGERANTES": "🥤", "SUCOS": "🧃", "DIVERSOS": "🚬" };
     return `
       <div class="side-cat ${categoriaAtual === cat ? 'active' : ''}" data-cat="${escapeHTML(cat)}" onclick="setCategoria('${attrSafe(cat)}')">
         <span class="cat-ico">${icoMap[cat] || '🍽️'}</span>
