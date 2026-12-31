@@ -748,7 +748,7 @@ function escapeJS(str) {
 
 const attrSafe = str => escapeHTML(escapeJS(str));
 
-// ----------------- IMPRESSÃO TÉRMICA 58MM (BLUETOOTH / IPHONE) -----------------
+// ----------------- IMPRESSÃO TÉRMICA 58MM (SIMPLEBLUETOOTH / IPHONE) -----------------
 function removerAcentos(str) {
   if (!str) return "";
   return String(str).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -756,9 +756,9 @@ function removerAcentos(str) {
 
 function montarCupom58mm(numMesa, garcomNome, listaItens, totalGeral) {
   const linha = "--------------------------------"; // 32 colunas (58mm)
-  const dataHora = new Date().toLocaleString('pt-BR', {
-    dateStyle: 'short',
-    timeStyle: 'short'
+  const dataHora = new Date().toLocaleString("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "short"
   });
 
   const itensAgrupados = agruparItensParaPagamento(listaItens || [], false);
@@ -772,15 +772,19 @@ function montarCupom58mm(numMesa, garcomNome, listaItens, totalGeral) {
   cupom += `${linha}\n`;
   cupom += "QTD ITEM                   VALOR\n";
 
-  itensAgrupados.forEach(item => {
-    const qtdStr = String(item.qtd).padEnd(4, ' ');
-    const nomeLimpo = removerAcentos(item.nome).substring(0, 19).padEnd(20, ' ');
-    const subtotal = (Number(item.qtd) * Number(item.preco || 0)).toFixed(2).replace('.', ',');
-    const valorStr = subtotal.padStart(8, ' ');
-    cupom += `${qtdStr}${nomeLimpo}${valorStr}\n`;
-  });
+  if (!itensAgrupados.length) {
+    cupom += "Sem itens pendentes\n";
+  } else {
+    itensAgrupados.forEach(item => {
+      const qtdStr = String(item.qtd).padEnd(4, " ");
+      const nomeLimpo = removerAcentos(item.nome).substring(0, 19).padEnd(20, " ");
+      const subtotal = (Number(item.qtd) * Number(item.preco || 0)).toFixed(2).replace(".", ",");
+      const valorStr = subtotal.padStart(8, " ");
+      cupom += `${qtdStr}${nomeLimpo}${valorStr}\n`;
+    });
+  }
 
-  const totalFmt = (Number(totalGeral) || 0).toFixed(2).replace('.', ',');
+  const totalFmt = (Number(totalGeral) || 0).toFixed(2).replace(".", ",");
   cupom += `${linha}\n`;
   cupom += `TOTAL: R$ ${totalFmt}\n`;
   cupom += `${linha}\n`;
@@ -789,23 +793,32 @@ function montarCupom58mm(numMesa, garcomNome, listaItens, totalGeral) {
   return cupom;
 }
 
-async function enviarCupomParaImpressora(cupom, tituloMesa) {
-  if (navigator.share) {
-    try {
-      await navigator.share({
-        title: tituloMesa,
-        text: cupom
-      });
-      return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-    }
-  }
+function fallbackCopiarTexto(texto, cb) {
+  const ta = document.createElement("textarea");
+  ta.value = texto;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
   try {
-    await navigator.clipboard.writeText(cupom);
-    showToast("Comanda copiada! Abra o app da impressora e cole.");
-  } catch (e) {
-    showToast("Nao foi possivel compartilhar automaticamente.", true);
+    document.execCommand("copy");
+  } catch (_) {}
+  document.body.removeChild(ta);
+  if (cb) cb();
+}
+
+function enviarCupomParaImpressora(cupom) {
+  const avisarSucesso = () => {
+    showToast("Cupom copiado! Abra o SimpleBluetooth (Modo Texto), cole e toque em Imprimir.");
+  };
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(cupom)
+      .then(avisarSucesso)
+      .catch(() => fallbackCopiarTexto(cupom, avisarSucesso));
+  } else {
+    fallbackCopiarTexto(cupom, avisarSucesso);
   }
 }
 
@@ -816,7 +829,7 @@ function imprimirComanda58mm(num) {
     return;
   }
   const cupom = montarCupom58mm(num, c.garcom, c.itens, c.total);
-  enviarCupomParaImpressora(cupom, `Comanda Mesa ${pad(num)}`);
+  enviarCupomParaImpressora(cupom);
 }
 
 function imprimirComandaTemp58mm() {
@@ -825,8 +838,9 @@ function imprimirComandaTemp58mm() {
     showToast("Adicione pelo menos um item para imprimir.", true);
     return;
   }
-  const cupom = montarCupom58mm(mesaSelecionada || 0, garcomTemp || (comandas[mesaSelecionada] && comandas[mesaSelecionada].garcom) || "Atendimento", itens, totalTemp());
-  enviarCupomParaImpressora(cupom, `Comanda Mesa ${pad(mesaSelecionada || 0)}`);
+  const garcom = garcomTemp || (comandas[mesaSelecionada] && comandas[mesaSelecionada].garcom) || "Atendimento";
+  const cupom = montarCupom58mm(mesaSelecionada || 0, garcom, itens, totalTemp());
+  enviarCupomParaImpressora(cupom);
 }
 
 const firebaseConfig = {
@@ -835,7 +849,7 @@ const firebaseConfig = {
   projectId: "bbchurrasco-app",
   storageBucket: "bbchurrasco-app.firebasestorage.app",
   messagingSenderId: "470656170967",
-  appId: "1:470656170967:web:f9c96614d411561ddfe992",
+  appId: "1:47065614d411561ddfe992",
   measurementId: "G-C0KJ5GJKG2"
 };
 if(!firebase.apps.length){firebase.initializeApp(firebaseConfig);}
