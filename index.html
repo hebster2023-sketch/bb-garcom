@@ -1031,7 +1031,7 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     try {
       let swCode = `
-        self.addEventListener('install', e => e.waitUntil(caches.open('bb-churrasco-v5').then(c => c.addAll(['./']))));
+        self.addEventListener('install', e => e.waitUntil(caches.open('bb-churrasco-v6').then(c => c.addAll(['./']))));
         self.addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(res => res || fetch(e.request))));
         self.addEventListener('push', e => {
           let data = e.data ? e.data.json() : { title: '🔥 B.B CHURRASCO', body: 'Novo Pedido!' };
@@ -1096,6 +1096,7 @@ let comandas = {};
 let historicoVendas = [];
 let despesas = [];
 let cancelamentos = [];
+let movimentacoesCaixa = []; // Abertura (fundo de troco), Sangria e Fechamento de Turno
 
 localStorage.removeItem('bb_garcom_atual');
 let garcomSessao = "";
@@ -1381,6 +1382,205 @@ function showToast(msg, isError = false){
     t.style.transition = 'opacity .3s ease';
     setTimeout(() => t.remove(), 300);
   }, 2500);
+}
+
+// ----------------- CONTROLE DE CAIXA (FUNDO DE TROCO / SANGRIA / FECHAMENTO) -----------------
+function abrirModalAberturaCaixa() {
+  document.getElementById("modalTitle").textContent = "🟢 Abertura de Caixa (Fundo de Troco)";
+  document.getElementById("modalBody").innerHTML = `
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Informe o valor inicial em dinheiro na gaveta para começar o turno:</div>
+    <div style="margin-bottom:12px">
+      <label style="font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px">Valor do Fundo de Troco (R$)</label>
+      <input type="number" id="inputFundoTroco" step="0.01" placeholder="ex: 100.00" style="width:100%;padding:12px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);border-radius:14px;font-size:16px;font-weight:900;outline:none">
+    </div>
+    <div style="margin-bottom:14px">
+      <label style="font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px">Observação (opcional)</label>
+      <input type="text" id="inputObsAbertura" placeholder="ex: Notas trocadas e moedas" style="width:100%;padding:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);border-radius:12px;font-size:13px;font-weight:700;outline:none">
+    </div>
+    <button class="primary" style="background:#10b981" onclick="confirmarAberturaCaixa()">✅ Registrar Abertura</button>
+    <button class="secondary" onclick="fecharModal()">Cancelar</button>
+  `;
+  document.getElementById("modal").classList.add("show");
+}
+
+function confirmarAberturaCaixa() {
+  const valStr = document.getElementById("inputFundoTroco")?.value || "0";
+  const valor = parseFloat(valStr.replace(",", "."));
+  if (isNaN(valor) || valor < 0) {
+    showToast("Informe um valor válido para o fundo de troco.", true);
+    return;
+  }
+  const obs = (document.getElementById("inputObsAbertura")?.value || "").trim() || "Fundo de troco inicial";
+  const agora = new Date();
+  const registro = {
+    tipo: "abertura",
+    valor: valor,
+    descricao: obs,
+    responsavel: usuarioLogadoEmail || "Admin",
+    horario: agora.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}),
+    data: agora.toLocaleDateString('pt-BR'),
+    diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
+    timestamp: agora.getTime()
+  };
+
+  db.collection("caixa").add(registro).then(() => {
+    fecharModal();
+    showToast(`🟢 Caixa aberto com ${br(valor)} de fundo de troco!`);
+    renderRelatorios();
+  }).catch(err => showToast("Erro ao abrir caixa: " + err.message, true));
+}
+
+function abrirModalSangriaCaixa() {
+  document.getElementById("modalTitle").textContent = "🟠 Sangria (Retirada de Caixa)";
+  document.getElementById("modalBody").innerHTML = `
+    <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Registre retiradas em espécie da gaveta (ex: pagamento de fornecedor, depósito, vale):</div>
+    <div style="margin-bottom:12px">
+      <label style="font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px">Valor da Retirada (R$)</label>
+      <input type="number" id="inputValorSangria" step="0.01" placeholder="ex: 50.00" style="width:100%;padding:12px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);border-radius:14px;font-size:16px;font-weight:900;outline:none">
+    </div>
+    <div style="margin-bottom:14px">
+      <label style="font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px">Motivo da Sangria</label>
+      <input type="text" id="inputMotivoSangria" placeholder="ex: Compra de gelo / carvão" style="width:100%;padding:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);border-radius:12px;font-size:13px;font-weight:700;outline:none">
+    </div>
+    <button class="primary" style="background:#f59e0b" onclick="confirmarSangriaCaixa()">💸 Confirmar Sangria</button>
+    <button class="secondary" onclick="fecharModal()">Cancelar</button>
+  `;
+  document.getElementById("modal").classList.add("show");
+}
+
+function confirmarSangriaCaixa() {
+  const valStr = document.getElementById("inputValorSangria")?.value || "0";
+  const valor = parseFloat(valStr.replace(",", "."));
+  if (isNaN(valor) || valor <= 0) {
+    showToast("Informe um valor maior que zero.", true);
+    return;
+  }
+  const motivo = (document.getElementById("inputMotivoSangria")?.value || "").trim() || "Retirada de caixa";
+  const agora = new Date();
+  const registro = {
+    tipo: "sangria",
+    valor: valor,
+    descricao: motivo,
+    responsavel: usuarioLogadoEmail || "Admin",
+    horario: agora.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}),
+    data: agora.toLocaleDateString('pt-BR'),
+    diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
+    timestamp: agora.getTime()
+  };
+
+  db.collection("caixa").add(registro).then(() => {
+    fecharModal();
+    showToast(`🟠 Sangria de ${br(valor)} registrada!`);
+    renderRelatorios();
+  }).catch(err => showToast("Erro ao registrar sangria: " + err.message, true));
+}
+
+function calcularResumoCaixaPeriodo() {
+  const movsPeriodo = movimentacoesCaixa.filter(m => registroDentroDoPeriodo(m));
+  const vendasPeriodo = historicoVendas.filter(v => registroDentroDoPeriodo(v));
+  const despesasPeriodo = despesas.filter(d => registroDentroDoPeriodo(d));
+
+  const totalAbertura = movsPeriodo.filter(m => m.tipo === 'abertura').reduce((s, m) => s + (Number(m.valor) || 0), 0);
+  const totalSangria = movsPeriodo.filter(m => m.tipo === 'sangria').reduce((s, m) => s + (Number(m.valor) || 0), 0);
+  const totalDinheiroVendas = vendasPeriodo.filter(v => v.pagamento === 'Dinheiro').reduce((s, v) => s + (Number(v.total) || 0), 0);
+  const totalDespesas = despesasPeriodo.reduce((s, d) => s + (Number(d.valor) || 0), 0);
+  const esperadoGaveta = totalAbertura + totalDinheiroVendas - totalSangria;
+
+  return {
+    movsPeriodo,
+    totalAbertura,
+    totalSangria,
+    totalDinheiroVendas,
+    totalDespesas,
+    esperadoGaveta
+  };
+}
+
+function abrirModalFechamentoTurno() {
+  const r = calcularResumoCaixaPeriodo();
+  document.getElementById("modalTitle").textContent = "🔒 Fechamento de Turno";
+  document.getElementById("modalBody").innerHTML = `
+    <div style="background:var(--input-bg);padding:12px 14px;border-radius:16px;border:1px solid var(--border);margin-bottom:12px;font-size:12px">
+      <div style="display:flex;justify-content:space-between;padding:4px 0"><span>🟢 Fundo de Troco (Abertura):</span> <b>${br(r.totalAbertura)}</b></div>
+      <div style="display:flex;justify-content:space-between;padding:4px 0"><span>💵 Vendas em Dinheiro:</span> <b style="color:#10b981">+ ${br(r.totalDinheiroVendas)}</b></div>
+      <div style="display:flex;justify-content:space-between;padding:4px 0"><span>🟠 Sangrias / Retiradas:</span> <b style="color:#f59e0b">- ${br(r.totalSangria)}</b></div>
+      <div style="display:flex;justify-content:space-between;padding:8px 0 2px;margin-top:4px;border-top:1px dashed var(--border);font-size:14px">
+        <span><b>Esperado na Gaveta:</b></span>
+        <b style="color:var(--brand)">${br(r.esperadoGaveta)}</b>
+      </div>
+    </div>
+
+    <div style="margin-bottom:12px">
+      <label style="font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px">Valor Contado na Gaveta (R$)</label>
+      <input type="number" id="inputContadoGaveta" step="0.01" placeholder="ex: ${r.esperadoGaveta.toFixed(2)}" oninput="atualizarDiferencaFechamento(${r.esperadoGaveta})" style="width:100%;padding:12px;border:1px solid var(--border);background:var(--card);color:var(--ink);border-radius:14px;font-size:16px;font-weight:900;outline:none">
+    </div>
+
+    <div id="lblDiferencaFechamento" style="text-align:center;font-size:13px;font-weight:900;padding:10px;border-radius:12px;background:var(--input-bg);margin-bottom:12px">
+      Informe o valor contado acima
+    </div>
+
+    <div style="margin-bottom:14px">
+      <label style="font-size:10px;font-weight:900;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px">Observação do Fechamento (opcional)</label>
+      <input type="text" id="inputObsFechamento" placeholder="ex: Tudo certo na conferência" style="width:100%;padding:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--ink);border-radius:12px;font-size:13px;font-weight:700;outline:none">
+    </div>
+
+    <button class="primary" onclick="confirmarFechamentoTurno(${r.esperadoGaveta})">✅ Registrar Fechamento de Turno</button>
+    <button class="secondary" onclick="fecharModal()">Voltar</button>
+  `;
+  document.getElementById("modal").classList.add("show");
+}
+
+function atualizarDiferencaFechamento(esperado) {
+  const lbl = document.getElementById("lblDiferencaFechamento");
+  const input = document.getElementById("inputContadoGaveta");
+  if (!lbl || !input) return;
+  const contado = parseFloat(input.value.replace(",", "."));
+  if (isNaN(contado)) {
+    lbl.style.color = "var(--muted)";
+    lbl.textContent = "Informe o valor contado acima";
+    return;
+  }
+  const diff = contado - esperado;
+  if (Math.abs(diff) < 0.01) {
+    lbl.style.color = "#10b981";
+    lbl.textContent = "✅ Caixa bateu certinho! Diferença: R$ 0,00";
+  } else if (diff > 0) {
+    lbl.style.color = "#0284c7";
+    lbl.textContent = `📈 Sobra na gaveta: + ${br(diff)}`;
+  } else {
+    lbl.style.color = "#d32f2f";
+    lbl.textContent = `📉 Falta na gaveta: - ${br(Math.abs(diff))}`;
+  }
+}
+
+function confirmarFechamentoTurno(esperado) {
+  const input = document.getElementById("inputContadoGaveta");
+  const contado = parseFloat((input?.value || "").replace(",", "."));
+  if (isNaN(contado) || contado < 0) {
+    showToast("Informe o valor contado na gaveta.", true);
+    return;
+  }
+  const diff = contado - esperado;
+  const obs = (document.getElementById("inputObsFechamento")?.value || "").trim() || "Fechamento de turno";
+  const agora = new Date();
+  const registro = {
+    tipo: "fechamento",
+    valor: contado,
+    esperadoGaveta: esperado,
+    diferenca: diff,
+    descricao: obs,
+    responsavel: usuarioLogadoEmail || "Admin",
+    horario: agora.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'}),
+    data: agora.toLocaleDateString('pt-BR'),
+    diaSemana: DIAS_SEMANA_CORRETO[agora.getDay()],
+    timestamp: agora.getTime()
+  };
+
+  db.collection("caixa").add(registro).then(() => {
+    fecharModal();
+    showToast(`🔒 Fechamento registrado! Gaveta: ${br(contado)}`);
+    renderRelatorios();
+  }).catch(err => showToast("Erro ao fechar turno: " + err.message, true));
 }
 
 // ----------------- CARDÁPIO PADRÃO & GESTÃO DINÂMICA -----------------
@@ -1858,6 +2058,13 @@ function iniciarOuvintesFirebase() {
   db.collection("cancelamentos").onSnapshot(snapshot => {
     cancelamentos = [];
     snapshot.forEach(doc => { cancelamentos.push({ ...doc.data(), _docId: doc.id }); });
+    if(telaAtual === "relatorios") renderizar();
+  }, err => {});
+
+  db.collection("caixa").onSnapshot(snapshot => {
+    movimentacoesCaixa = [];
+    snapshot.forEach(doc => { movimentacoesCaixa.push({ ...doc.data(), _docId: doc.id }); });
+    movimentacoesCaixa.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
     if(telaAtual === "relatorios") renderizar();
   }, err => {});
 }
@@ -3657,9 +3864,12 @@ function limparRelatorios(){
         snap2.docs.forEach(d => batch.delete(d.ref));
         db.collection("cancelamentos").get().then(snap3 => {
           snap3.docs.forEach(d => batch.delete(d.ref));
-          batch.commit().then(() => {
-            showToast("Banco de relatórios limpo com sucesso!");
-            renderRelatorios();
+          db.collection("caixa").get().then(snap4 => {
+            snap4.docs.forEach(d => batch.delete(d.ref));
+            batch.commit().then(() => {
+              showToast("Banco de relatórios e caixa limpo com sucesso!");
+              renderRelatorios();
+            });
           });
         });
       });
@@ -3787,6 +3997,7 @@ function renderRelatorios(){
   const vendasFiltradas = historicoVendas.filter(v => registroDentroDoPeriodo(v));
   const despesasFiltradas = despesas.filter(d => registroDentroDoPeriodo(d));
   const cancelamentosFiltrados = cancelamentos.filter(c => registroDentroDoPeriodo(c));
+  const resumoCaixa = calcularResumoCaixaPeriodo();
 
   let totalPix = 0, totalCredito = 0, totalDebito = 0, totalDinheiro = 0, totalGeral = 0;
   
@@ -3820,6 +4031,43 @@ function renderRelatorios(){
         <button onclick="exportarRelatoriosCSV()" style="border:0;background:#10b981;color:#fff;border-radius:12px;padding:6px 12px;font-size:11px;font-weight:900;cursor:pointer">📥 Exportar CSV</button>
         <button onclick="adicionarDespesa()" style="border:0;background:var(--brand);color:#fff;border-radius:12px;padding:6px 12px;font-size:11px;font-weight:900;cursor:pointer">+ Gasto</button>
       </div>
+    </div>
+
+    <!-- CONTROLE DE CAIXA (FUNDO DE TROCO / SANGRIA / FECHAMENTO) -->
+    <div class="card" style="padding:14px;margin-bottom:14px;border-color:rgba(16,185,129,0.35);background:linear-gradient(135deg, rgba(16,185,129,0.06), var(--card))">
+      <h3 style="margin:0 0 10px 0;font-size:14px;font-weight:900;color:#10b981">💰 Controle de Caixa (Gaveta do Turno)</h3>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;text-align:center">
+        <div style="background:var(--input-bg);padding:8px;border-radius:12px;border:1px solid var(--border)">
+          <div style="font-size:9px;font-weight:900;color:var(--muted);text-transform:uppercase">Fundo Troco</div>
+          <div style="font-size:13px;font-weight:900;color:var(--ink);margin-top:2px">${br(resumoCaixa.totalAbertura)}</div>
+        </div>
+        <div style="background:var(--input-bg);padding:8px;border-radius:12px;border:1px solid var(--border)">
+          <div style="font-size:9px;font-weight:900;color:var(--muted);text-transform:uppercase">Sangrias</div>
+          <div style="font-size:13px;font-weight:900;color:#f59e0b;margin-top:2px">${br(resumoCaixa.totalSangria)}</div>
+        </div>
+        <div style="background:var(--input-bg);padding:8px;border-radius:12px;border:1px solid var(--border)">
+          <div style="font-size:9px;font-weight:900;color:var(--muted);text-transform:uppercase">Na Gaveta</div>
+          <div style="font-size:13px;font-weight:900;color:#10b981;margin-top:2px">${br(resumoCaixa.esperadoGaveta)}</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button onclick="abrirModalAberturaCaixa()" style="flex:1;padding:9px 8px;border-radius:12px;border:0;background:#10b981;color:#fff;font-size:11px;font-weight:900;cursor:pointer">🟢 Abrir Caixa</button>
+        <button onclick="abrirModalSangriaCaixa()" style="flex:1;padding:9px 8px;border-radius:12px;border:0;background:#f59e0b;color:#fff;font-size:11px;font-weight:900;cursor:pointer">🟠 Sangria</button>
+        <button onclick="abrirModalFechamentoTurno()" style="flex:1;padding:9px 8px;border-radius:12px;border:0;background:var(--brand);color:#fff;font-size:11px;font-weight:900;cursor:pointer">🔒 Fechar Turno</button>
+      </div>
+      ${resumoCaixa.movsPeriodo.length ? `
+        <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:4px;max-height:140px;overflow:auto">
+          ${resumoCaixa.movsPeriodo.map(m => {
+            const icone = m.tipo === 'abertura' ? '🟢' : (m.tipo === 'sangria' ? '🟠' : '🔒');
+            const cor = m.tipo === 'abertura' ? '#10b981' : (m.tipo === 'sangria' ? '#f59e0b' : 'var(--brand)');
+            const titulo = m.tipo === 'abertura' ? 'Abertura' : (m.tipo === 'sangria' ? 'Sangria' : 'Fechamento');
+            return `<div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0">
+              <span>${icone} <b>${titulo}:</b> ${escapeHTML(m.descricao)} <small class="muted">(${m.data} ${m.horario})</small></span>
+              <b style="color:${cor}">${br(m.valor)}</b>
+            </div>`;
+          }).join('')}
+        </div>
+      ` : ''}
     </div>
 
     <div class="card" style="padding:14px;margin-bottom:14px">
@@ -4222,81 +4470,84 @@ function renderAtendimento(){
 }
 
 function renderizar(){
-  if(modoCliente) {
-    document.getElementById('login-screen').style.display = 'none';
-    document.getElementById('navInferior').style.display = 'none';
-    document.getElementById('adminHeaderBtn').style.display = 'none';
-    const logoutBtn = document.getElementById('logoutHeaderBtn');
-    if (logoutBtn) logoutBtn.style.display = 'none';
-    document.getElementById('user-role-label').textContent = 'CARDÁPIO DIGITAL — B.B CHURRASCO';
-    if(mesaUrlCliente) mesaSelecionada = mesaUrlCliente;
-    else mesaSelecionada = 1;
-    telaAtual = 'atendimento';
-    carregarCardapioDinamico();
-    iniciarOuvinteMesaCliente(mesaSelecionada);
-    renderAtendimento();
-    return;
-  }
+  document.querySelectorAll('#navInferior button').forEach(b => b.classList.remove('active'));
+  if(telaAtual === 'mesas') document.getElementById('navMesas')?.classList.add('active');
+  if(telaAtual === 'comandas') document.getElementById('navComandas')?.classList.add('active');
+  if(telaAtual === 'cozinha') document.getElementById('navCozinha')?.classList.add('active');
+  if(telaAtual === 'churrasco') document.getElementById('navChurrasco')?.classList.add('active');
+  if(telaAtual === 'bebidas') document.getElementById('navBebidas')?.classList.add('active');
+  if(telaAtual === 'relatorios') document.getElementById('navRelatorios')?.classList.add('active');
 
   if(telaAtual === 'mesas') renderMesas();
   else if(telaAtual === 'comandas') renderComandas();
+  else if(telaAtual === 'atendimento') renderAtendimento();
   else if(telaAtual === 'cozinha') renderCozinha();
   else if(telaAtual === 'churrasco') renderChurrasco();
   else if(telaAtual === 'bebidas') renderBebidas();
   else if(telaAtual === 'relatorios') renderRelatorios();
-  else if(telaAtual === 'atendimento') renderAtendimento();
 }
 
-function atualizarCronometrosNaTela() {
-  if (telaAtual === 'atendimento') {
-    atualizarBannerConflitoNaTela();
-    return;
+// INICIALIZAÇÃO AUTOMÁTICA PARA MODO CLIENTE (QR CODE / DELIVERY)
+if (modoCliente) {
+  document.getElementById('login-screen').style.display = 'none';
+  document.getElementById('navInferior').style.display = 'none';
+  document.getElementById('adminHeaderBtn').style.display = 'none';
+  document.getElementById('logoutHeaderBtn').style.display = 'none';
+  document.getElementById('user-role-label').textContent = mesaUrlCliente ? `Cardápio Digital — Mesa ${pad(mesaUrlCliente)}` : 'Cardápio Digital — Delivery';
+  mesaSelecionada = mesaUrlCliente || 1;
+  telaAtual = "atendimento";
+  carregarCardapioDinamico();
+  iniciarOuvinteMesaCliente(mesaSelecionada);
+  renderizar();
+}
+
+// ATUALIZAÇÃO AUTOMÁTICA DOS CRONÔMETROS (MESAS E FILAS) E SELO "NOVO"
+setInterval(() => {
+  if (telaAtual === 'mesas') {
+    document.querySelectorAll('[data-mesa-timer]').forEach(el => {
+      const m = parseInt(el.dataset.mesaTimer);
+      const c = comandas[m];
+      if (c && c.criadoEm) {
+        const info = calcularTempoDecorrido(c.criadoEm);
+        el.textContent = info.texto;
+        el.className = `timer ${info.classe}`;
+      }
+    });
   }
 
-  document.querySelectorAll('[data-mesa-timer]').forEach(el => {
-    const m = el.getAttribute('data-mesa-timer');
-    const c = comandas[m];
-    if (c && c.criadoEm) {
-      const info = calcularTempoDecorrido(c.criadoEm);
-      el.className = `timer ${info.classe}`;
-      el.textContent = info.texto;
-    }
-  });
-
-  document.querySelectorAll('[data-mesa-parada]').forEach(el => {
-    const m = el.getAttribute('data-mesa-parada');
-    const c = comandas[m];
-    if (c) {
+  if (telaAtual === 'mesas' || telaAtual === 'comandas') {
+    document.querySelectorAll('[data-mesa-parada]').forEach(el => {
+      const m = parseInt(el.dataset.mesaParada);
+      const c = comandas[m];
       const txt = calcularTempoSemConsumo(c);
-      if (txt) el.textContent = txt;
-    }
-  });
+      if (txt) {
+        el.textContent = txt;
+      } else {
+        el.remove();
+      }
+    });
+  }
 
-  document.querySelectorAll('[data-fila-ts]').forEach(el => {
-    const ts = Number(el.getAttribute('data-fila-ts'));
-    const status = el.getAttribute('data-fila-status');
-    if (ts) {
+  if (telaAtual === 'cozinha' || telaAtual === 'churrasco' || telaAtual === 'bebidas') {
+    document.querySelectorAll('[data-fila-ts]').forEach(el => {
+      const ts = parseInt(el.dataset.filaTs);
+      const status = el.dataset.filaStatus;
+      if (!ts) return;
       const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
       el.textContent = `há ${diffMin} min`;
       if (status !== 'pronto') {
-        el.className = `fila-timer ${diffMin >= 20 ? 'fila-vermelho' : (diffMin >= 10 ? 'fila-amarelo' : 'fila-verde')}`;
+        let classe = 'fila-verde';
+        if (diffMin >= 10 && diffMin < 20) classe = 'fila-amarelo';
+        else if (diffMin >= 20) classe = 'fila-vermelho';
+        el.className = `fila-timer ${classe}`;
       }
-    }
-  });
-}
+    });
+  }
 
-setInterval(() => {
-  if (!modoCliente) {
-    atualizarCronometrosNaTela();
+  if (telaAtual === 'atendimento') {
+    atualizarBannerConflitoNaTela();
   }
 }, 30000);
-
-if(modoCliente) {
-  renderizar();
-} else if(usuarioLogadoEmail){
-  iniciarOuvintesFirebase();
-  renderizar();
-}
 </script>
 </body>
 </html>
