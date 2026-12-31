@@ -4478,76 +4478,72 @@ function renderizar(){
   if(telaAtual === 'bebidas') document.getElementById('navBebidas')?.classList.add('active');
   if(telaAtual === 'relatorios') document.getElementById('navRelatorios')?.classList.add('active');
 
-  if(telaAtual === 'mesas') renderMesas();
-  else if(telaAtual === 'comandas') renderComandas();
-  else if(telaAtual === 'atendimento') renderAtendimento();
-  else if(telaAtual === 'cozinha') renderCozinha();
-  else if(telaAtual === 'churrasco') renderChurrasco();
-  else if(telaAtual === 'bebidas') renderBebidas();
-  else if(telaAtual === 'relatorios') renderRelatorios();
+  if(telaAtual === "mesas") renderMesas();
+  else if(telaAtual === "comandas") renderComandas();
+  else if(telaAtual === "cozinha") renderCozinha();
+  else if(telaAtual === "churrasco") renderChurrasco();
+  else if(telaAtual === "bebidas") renderBebidas();
+  else if(telaAtual === "relatorios") renderRelatorios();
+  else if(telaAtual === "atendimento") renderAtendimento();
 }
 
-// INICIALIZAÇÃO AUTOMÁTICA PARA MODO CLIENTE (QR CODE / DELIVERY)
-if (modoCliente) {
+// INICIALIZAÇÃO AUTOMÁTICA
+if(modoCliente) {
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('navInferior').style.display = 'none';
   document.getElementById('adminHeaderBtn').style.display = 'none';
   document.getElementById('logoutHeaderBtn').style.display = 'none';
+  document.getElementById('soundToggleBtn').style.display = 'none';
+  document.getElementById('pushToggleBtn').style.display = 'none';
   document.getElementById('user-role-label').textContent = mesaUrlCliente ? `Cardápio Digital — Mesa ${pad(mesaUrlCliente)}` : 'Cardápio Digital — Delivery';
-  mesaSelecionada = mesaUrlCliente || 1;
+  
+  mesaSelecionada = mesaUrlCliente || 0;
   telaAtual = "atendimento";
   carregarCardapioDinamico();
-  iniciarOuvinteMesaCliente(mesaSelecionada);
-  renderizar();
-}
-
-// ATUALIZAÇÃO AUTOMÁTICA DOS CRONÔMETROS (MESAS E FILAS) E SELO "NOVO"
-setInterval(() => {
-  if (telaAtual === 'mesas') {
-    document.querySelectorAll('[data-mesa-timer]').forEach(el => {
-      const m = parseInt(el.dataset.mesaTimer);
-      const c = comandas[m];
-      if (c && c.criadoEm) {
-        const info = calcularTempoDecorrido(c.criadoEm);
-        el.textContent = info.texto;
-        el.className = `timer ${info.classe}`;
-      }
-    });
+  if (mesaUrlCliente) {
+    iniciarOuvinteMesaCliente(mesaUrlCliente);
+  } else {
+    comandaClienteCarregada = true;
   }
-
-  if (telaAtual === 'mesas' || telaAtual === 'comandas') {
-    document.querySelectorAll('[data-mesa-parada]').forEach(el => {
-      const m = parseInt(el.dataset.mesaParada);
-      const c = comandas[m];
-      const txt = calcularTempoSemConsumo(c);
-      if (txt) {
-        el.textContent = txt;
-      } else {
-        el.remove();
-      }
-    });
-  }
-
-  if (telaAtual === 'cozinha' || telaAtual === 'churrasco' || telaAtual === 'bebidas') {
-    document.querySelectorAll('[data-fila-ts]').forEach(el => {
-      const ts = parseInt(el.dataset.filaTs);
-      const status = el.dataset.filaStatus;
-      if (!ts) return;
-      const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
-      el.textContent = `há ${diffMin} min`;
-      if (status !== 'pronto') {
+  renderAtendimento();
+} else {
+  // Atualiza cronômetros, tempos das mesas e selos "NOVO" a cada 30 segundos sem recarregar a tela inteira
+  setInterval(() => {
+    if (telaAtual === "mesas") {
+      document.querySelectorAll('[data-mesa-timer]').forEach(el => {
+        const m = el.getAttribute('data-mesa-timer');
+        if (comandas[m]) {
+          const info = calcularTempoDecorrido(comandas[m].criadoEm);
+          el.className = `timer ${info.classe}`;
+          el.textContent = info.texto;
+        }
+      });
+      document.querySelectorAll('[data-mesa-parada]').forEach(el => {
+        const m = el.getAttribute('data-mesa-parada');
+        if (comandas[m]) {
+          const txt = calcularTempoSemConsumo(comandas[m]);
+          if (txt) el.textContent = txt;
+        }
+      });
+    } else if (["cozinha", "churrasco", "bebidas"].includes(telaAtual)) {
+      document.querySelectorAll('[data-fila-ts]').forEach(el => {
+        const ts = parseInt(el.getAttribute('data-fila-ts'));
+        const st = el.getAttribute('data-fila-status');
+        if (!ts) return;
+        const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
         let classe = 'fila-verde';
-        if (diffMin >= 10 && diffMin < 20) classe = 'fila-amarelo';
-        else if (diffMin >= 20) classe = 'fila-vermelho';
+        if (st !== 'pronto') {
+          if (diffMin >= 10 && diffMin < 20) classe = 'fila-amarelo';
+          else if (diffMin >= 20) classe = 'fila-vermelho';
+        }
         el.className = `fila-timer ${classe}`;
-      }
-    });
-  }
-
-  if (telaAtual === 'atendimento') {
-    atualizarBannerConflitoNaTela();
-  }
-}, 30000);
+        el.textContent = `há ${diffMin} min`;
+      });
+    } else if (telaAtual === "atendimento") {
+      atualizarBannerConflitoNaTela();
+    }
+  }, 30000);
+}
 </script>
 </body>
 </html>
