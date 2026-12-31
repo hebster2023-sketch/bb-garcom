@@ -735,7 +735,7 @@ function escapeHTML(str) {
   );
 }
 
-// Sanitização para strings dentro de atributos onclick="..." (evita quebra por apóstrofos/barras)
+// Sanitização para strings dentro de atributos onclick="..."
 function escapeJS(str) {
   if (typeof str !== 'string') return str;
   return str
@@ -747,6 +747,87 @@ function escapeJS(str) {
 }
 
 const attrSafe = str => escapeHTML(escapeJS(str));
+
+// ----------------- IMPRESSÃO TÉRMICA 58MM (BLUETOOTH / IPHONE) -----------------
+function removerAcentos(str) {
+  if (!str) return "";
+  return String(str).normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function montarCupom58mm(numMesa, garcomNome, listaItens, totalGeral) {
+  const linha = "--------------------------------"; // 32 colunas (58mm)
+  const dataHora = new Date().toLocaleString('pt-BR', {
+    dateStyle: 'short',
+    timeStyle: 'short'
+  });
+
+  const itensAgrupados = agruparItensParaPagamento(listaItens || [], false);
+
+  let cupom = "";
+  cupom += "         B.B CHURRASCO          \n";
+  cupom += `${linha}\n`;
+  cupom += `MESA: ${pad(numMesa)}\n`;
+  cupom += `GARCOM: ${removerAcentos(garcomNome || "Atendimento")}\n`;
+  cupom += `DATA: ${dataHora}\n`;
+  cupom += `${linha}\n`;
+  cupom += "QTD ITEM                   VALOR\n";
+
+  itensAgrupados.forEach(item => {
+    const qtdStr = String(item.qtd).padEnd(4, ' ');
+    const nomeLimpo = removerAcentos(item.nome).substring(0, 19).padEnd(20, ' ');
+    const subtotal = (Number(item.qtd) * Number(item.preco || 0)).toFixed(2).replace('.', ',');
+    const valorStr = subtotal.padStart(8, ' ');
+    cupom += `${qtdStr}${nomeLimpo}${valorStr}\n`;
+  });
+
+  const totalFmt = (Number(totalGeral) || 0).toFixed(2).replace('.', ',');
+  cupom += `${linha}\n`;
+  cupom += `TOTAL: R$ ${totalFmt}\n`;
+  cupom += `${linha}\n`;
+  cupom += "   Obrigado pela preferencia!   \n\n\n";
+
+  return cupom;
+}
+
+async function enviarCupomParaImpressora(cupom, tituloMesa) {
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: tituloMesa,
+        text: cupom
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(cupom);
+    showToast("Comanda copiada! Abra o app da impressora e cole.");
+  } catch (e) {
+    showToast("Nao foi possivel compartilhar automaticamente.", true);
+  }
+}
+
+function imprimirComanda58mm(num) {
+  const c = comandas[num];
+  if (!c || !c.itens || !c.itens.length) {
+    showToast("Esta mesa nao possui itens para imprimir.", true);
+    return;
+  }
+  const cupom = montarCupom58mm(num, c.garcom, c.itens, c.total);
+  enviarCupomParaImpressora(cupom, `Comanda Mesa ${pad(num)}`);
+}
+
+function imprimirComandaTemp58mm() {
+  const itens = itensTempComClientes();
+  if (!itens.length) {
+    showToast("Adicione pelo menos um item para imprimir.", true);
+    return;
+  }
+  const cupom = montarCupom58mm(mesaSelecionada || 0, garcomTemp || (comandas[mesaSelecionada] && comandas[mesaSelecionada].garcom) || "Atendimento", itens, totalTemp());
+  enviarCupomParaImpressora(cupom, `Comanda Mesa ${pad(mesaSelecionada || 0)}`);
+}
 
 const firebaseConfig = {
   apiKey: "AIzaSyBP_3bvi9PnViCPkIQqEdoF1I7BcItfHEY",
@@ -1028,7 +1109,6 @@ function isItemNovo(item) {
 }
 
 // ----------------- GESTÃO DE PERÍODO (DATA + HORA INICIAL E FINAL) & DIAS DA SEMANA -----------------
-const DIAS_SEMANA_PT = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sábado", "Sexta-feira"];
 const DIAS_SEMANA_CORRETO = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
 
 function obterDiaSemanaPorTimestamp(ts) {
@@ -1381,7 +1461,6 @@ function carregarCardapioDinamico(){
   db.collection("configuracoes").doc("cardapio").get().then(doc => {
     if(doc.exists && doc.data().dados){
       const dadosFirebase = doc.data().dados;
-      // Garante que a categoria PROMOÇÃO esteja presente mesmo se o banco ainda não tiver sido salvo depois
       if(!dadosFirebase["PROMOÇÃO"]){
         cardapio = {
           "PROMOÇÃO": [["Camarão (Promoção)", 20, "🍤", "Porção promocional", false, 0]],
@@ -1981,7 +2060,6 @@ function salvarRascunhoAutomatico(){
   db.collection("comandas").doc(numMesaStr).set(dadosMesa, { merge: true }).catch(err => console.error(err));
 }
 
-// Agrupa na remessa que está sendo montada nesta abertura da mesa (sem misturar com remessas antigas já enviadas)
 function alterarQtd(nome, delta){ 
   let pObj = produtosFlat().find(p => p.nome === nome);
   if(pObj && pObj.indisponivel){
@@ -1997,7 +2075,6 @@ function alterarQtd(nome, delta){
   const precoItem = pObj ? Number(pObj.preco) : 0;
 
   if (delta > 0) {
-    // Procura uma remessa criada nesta sessão atual (ou pendente recente) para agrupar o mesmo item
     let remessaAtiva = [...listaCli].reverse().find(r =>
       r.nome === nome &&
       (remessasSessaoAtual.has(r.idRemessa) || (r.statusCozinha === 'pendente' && (agora - (r.timestampItem || 0) < 60000)))
@@ -2824,6 +2901,7 @@ function abrirCarrinho(){
    ${htmlCarrinho}
    <div class="totalrow"><span>Total do Pedido</span><span>${br(totalTemp())}</span></div>
    <button class="primary" onclick='salvarComanda("${mesaSelecionada}")'>${modoCliente ? '🚀 Confirmar e Enviar Pedido' : 'Salvar comanda'}</button>
+   <button class="secondary" onclick="imprimirComandaTemp58mm()" style="background:#0284c7;color:#fff;border:0">🖨️ Imprimir Comanda (58mm)</button>
    <button class="secondary" onclick="fecharModal()">Continuar adicionando</button>`;
  document.getElementById("modal").classList.add("show");
 }
@@ -2838,7 +2916,6 @@ function alterarQtdCarrinhoModal(cli, idRemessa, nomeProd, delta){
 
   if (delta > 0) {
     if (idx !== -1) {
-      // Soma diretamente no mesmo item do carrinho sem criar uma nova linha duplicada
       listaCli[idx].qtd += delta;
       listaCli[idx].isNovo = true;
     } else {
@@ -3015,7 +3092,7 @@ function executarUniaoMesas(numOrigem){
   });
 }
 
-// Helper: Agrupa remessas iguais (mesmo cliente + mesmo produto) SOMENTE na hora de pagar / fechar a conta
+// Helper: Agrupa remessas iguais (mesmo cliente + mesmo produto) SOMENTE na hora de pagar / fechar a conta / imprimir
 function agruparItensParaPagamento(listaItens, agruparPorCliente = true) {
   const mapa = {};
   (listaItens || []).forEach(it => {
@@ -3079,12 +3156,15 @@ function dividirContaModal(num){
     </div>
   </div>
 
-  <div style="display:flex;gap:8px;margin-bottom:14px">
-    <button class="secondary" style="margin:0;font-size:12px;padding:10px;display:flex;align-items:center;justify-content:center;gap:6px;background:#25d366;color:#fff;border:0" onclick="enviarContaWhatsApp(${num})">
-      <span>💬</span> Enviar WhatsApp
+  <div style="display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap">
+    <button class="secondary" style="margin:0;font-size:11px;padding:10px;flex:1;display:flex;align-items:center;justify-content:center;gap:4px;background:#0284c7;color:#fff;border:0" onclick="imprimirComanda58mm(${num})">
+      <span>🖨️</span> Imprimir 58mm
     </button>
-    <button class="secondary" style="margin:0;font-size:12px;padding:10px;display:flex;align-items:center;justify-content:center;gap:6px" onclick="abrirJanelaConsumoCliente(${num})">
-      <span>🧾</span> Ver Consumo
+    <button class="secondary" style="margin:0;font-size:11px;padding:10px;flex:1;display:flex;align-items:center;justify-content:center;gap:4px;background:#25d366;color:#fff;border:0" onclick="enviarContaWhatsApp(${num})">
+      <span>💬</span> WhatsApp
+    </button>
+    <button class="secondary" style="margin:0;font-size:11px;padding:10px;flex:1;display:flex;align-items:center;justify-content:center;gap:4px" onclick="abrirJanelaConsumoCliente(${num})">
+      <span>🧾</span> Consumo
     </button>
   </div>
 
@@ -4045,6 +4125,7 @@ function renderComandas(){
           ${produtosListaHTML}
           ${itensPagosHTML}
           <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">
+            <button class="secondary" style="padding:10px;font-size:12px;margin:0;background:#0284c7;color:#fff;border:0;flex:1" onclick="imprimirComanda58mm(${i})" title="Imprimir na maquininha 58mm">🖨️ Imprimir</button>
             <button class="secondary" style="padding:10px;font-size:12px;margin:0;background:var(--input-bg);flex:1" onclick="abrirModalTransferencia(${i})" title="Transferir Mesa">🔄 Transferir</button>
             <button class="secondary" style="padding:10px;font-size:12px;margin:0;background:rgba(211,47,47,0.08);color:var(--brand);border-color:rgba(211,47,47,0.2);flex:1" onclick="unirMesas(${i})" title="Juntar Mesas">🔗 Juntar</button>
             <button class="secondary" style="padding:10px;font-size:12px;margin:0;background:rgba(16,185,129,0.1);color:#10b981;border-color:rgba(16,185,129,0.3);flex:1" onclick="dividirContaModal(${i})">💳 Pagar / Baixa</button>
@@ -4152,7 +4233,6 @@ function renderizar(){
   else if(telaAtual === 'atendimento') renderAtendimento();
 }
 
-// Atualiza apenas os textos de cronômetros e avisos de presença sem destruir o DOM ativo
 function atualizarCronometrosNaTela() {
   if (telaAtual === 'atendimento') {
     atualizarBannerConflitoNaTela();
